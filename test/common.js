@@ -120,6 +120,39 @@ describe('Gun', function(){
 					})
 				});
 			});
+
+			it('preserves key names across slice yields', function(done){
+				var obj = {
+					alpha: {':': {'#': 'pub/123'}, '>': {state: 1700000000000}},
+					'quoted"key': {'back\\slash': 'ok', flag: true, empty: null, num: 42.5},
+					nested: {deep: {keyName: 'value-one', anotherKey: 'value-two'}}
+				};
+				var text = JSON.stringify(obj);
+				var sizes = [3, 5, 7, 11, 13];
+				var i = 0;
+				(function next(){
+					if(i >= sizes.length){
+						var big = {};
+						for(var k = 0; k < 600; k++){
+							big['key_' + k + '_alpha_beta'] = 'payload_' + k + '_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+						}
+						var bigText = JSON.stringify(big);
+						expect(bigText.length).to.be.above(32768);
+						return JSON.parseAsync(bigText, function(err, data){
+							expect(err).to.not.be.ok();
+							expect(data).to.be.eql(big);
+							expect('undefined' in data).to.be(false);
+							done();
+						});
+					}
+					var M = sizes[i++];
+					JSON.parseAsync(text, function(err, data){
+						expect(err).to.not.be.ok();
+						expect(data).to.be.eql(obj);
+						next();
+					}, null, M);
+				}());
+			});
 		});
 
 		describe('Type Check', function(){
@@ -8234,6 +8267,43 @@ describe('Gun', function(){
 				//console.log("ack:", ack)
 				done(); done.c = 1;
 			});
+		});
+		it("issue #1377: ignores unsolicited wire puts while saving local root and nested puts", function(done){
+			var lsKey = 'lS1377_' + String.random(6), g, readSaved;
+			if(Gun.window && Gun.window.localStorage){
+				Gun.window.localStorage.removeItem(lsKey);
+				g = Gun({file: lsKey, peers: [], radisk: false, localStorage: true});
+				readSaved = function(){ return JSON.parse(Gun.window.localStorage.getItem(lsKey) || '{}') };
+			} else {
+				var fs = require('fs'), path = require('path'), vm = require('vm');
+				var store = {};
+				var ls = {
+					getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null },
+					setItem: function(k, v){ store[k] = v },
+					removeItem: function(k){ delete store[k] }
+				};
+				var win = {localStorage: ls, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console};
+				win.window = win;
+				win.self = win;
+				vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../gun.js'), 'utf8'), win);
+				g = win.Gun({file: lsKey, peers: [], localStorage: true});
+				readSaved = function(){ return JSON.parse(store[lsKey] || '{}') };
+			}
+			g.get('myroot').put({a: 1, nested: {x: 42}});
+			g._.on('in', {
+				'#': 'unsolicited-spam-msg',
+				put: {'spam-soul': {_: {'#': 'spam-soul', '>': {spam: Date.now()}}, spam: 'junk'}}
+			});
+			setTimeout(function(){
+				var saved = readSaved();
+				expect(saved['myroot']).to.be.ok();
+				expect(saved['myroot/nested']).to.be.ok();
+				expect(saved['spam-soul']).to.be(undefined);
+				if(Gun.window && Gun.window.localStorage){
+					Gun.window.localStorage.removeItem(lsKey);
+				}
+				done();
+			}, 150);
 		});
 	});
 
