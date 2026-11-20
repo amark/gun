@@ -747,6 +747,176 @@ var names = ["Adalard","Adora","Aia","Albertina","Alfie","Allyn","Amabil","Ammam
         })(i);
       }
     });
+
+    // Regression test for stale-parse cache poisoning thanks to @mblaney & @SEBK4C
+    // A slow in-flight read resolving after a write must never overwrite cache and cause a subsequent write to drop keys.
+    it('in-memory async mock: slow in-flight read does not poison cache or clobber subsequent writes', function(done){
+      var dir = 'rad_mem_staleread_' + (++seq);
+      var raw = {};
+      var slowFirstBang = false;
+      var store = {
+        get: function(f, cb){
+          var delay = 2;
+          if(slowFirstBang && f === '!'){
+            slowFirstBang = false;
+            delay = 45;
+          }
+          setTimeout(function(){ cb(null, raw[f]); }, delay);
+        },
+        put: function(f, d, cb){
+          setTimeout(function(){ raw[f] = d; cb(null, 1); }, 10);
+        },
+        list: function(cb){
+          Object.keys(raw).forEach(function(k){ cb(k); });
+          cb();
+        }
+      };
+
+      var radSeed = Radisk({ file: dir, chunk: 500, until: 1, store: store });
+      radSeed('init', 'v0', function(err){
+        expect(err).to.not.be.ok();
+        delete Radisk.has[dir];
+        slowFirstBang = true;
+        var rad = Radisk({ file: dir, chunk: 500, until: 1, store: store });
+        var slowDone = false;
+        var newDone = false;
+
+        function maybeAfter(){
+          if(!slowDone || !newDone){ return }
+          rad('k_after', 'after_value', function(err3){
+            expect(err3).to.not.be.ok();
+            delete Radisk.has[dir];
+            var rad2 = Radisk({ file: dir, chunk: 500, until: 1, store: store });
+            rad2('init', function(e0, v0){
+              rad2('k_new', function(e1, v1){
+                rad2('k_after', function(e2, v2){
+                  expect(e0).to.not.be.ok();
+                  expect(e1).to.not.be.ok();
+                  expect(e2).to.not.be.ok();
+                  expect(v0).to.be('v0');
+                  expect(v1).to.be('fresh_value');
+                  expect(v2).to.be('after_value');
+                  done();
+                });
+              });
+            });
+          });
+        }
+
+        rad('init', function(errRead, valRead){
+          expect(errRead).to.not.be.ok();
+          slowDone = true;
+          maybeAfter();
+        });
+
+        setTimeout(function(){
+          rad('k_new', 'fresh_value', function(errWrite){
+            expect(errWrite).to.not.be.ok();
+            newDone = true;
+            maybeAfter();
+          });
+        }, 8);
+      });
+    });
+
+    // Multi-wave burst across many splits + concurrent reads + partition audit thanks to @SEBK4C & @mblaney
+    it('in-memory async mock: multi-wave burst across splits preserves all 300 keys with zero mislocated duplicates', function(done){
+      var dir = 'rad_mem_multiwave_' + (++seq);
+      var raw = {};
+      var store = {
+        get: function(f, cb){
+          setTimeout(function(){ cb(null, raw[f]); }, 2);
+        },
+        put: function(f, d, cb){
+          setTimeout(function(){ raw[f] = d; cb(null, 1); }, 10);
+        },
+        list: function(cb){
+          Object.keys(raw).forEach(function(k){ cb(k); });
+          cb();
+        }
+      };
+      var rad = Radisk({ file: dir, chunk: 500, until: 1, store: store });
+      var waves = 6;
+      var perWave = 50;
+      var total = waves * perWave;
+      var expected = {};
+      var pendingWrites = total;
+      var pendingReads = waves;
+
+      function tryFinish(){
+        if(pendingWrites > 0 || pendingReads > 0){ return }
+        delete Radisk.has[dir];
+        var rad2 = Radisk({ file: dir, chunk: 500, until: 1, store: store });
+        var keys = Object.keys(expected);
+        var rp = keys.length;
+        var missing = [];
+        keys.forEach(function(rk){
+          rad2(rk, function(err, val){
+            if(err || val !== expected[rk]){ missing.push(rk); }
+            if(--rp === 0){
+              expect(missing).to.be.eql([]);
+              // Partition & duplicate audit directly against backing files
+              var dirKey = encodeURIComponent(String.fromCharCode(28));
+              var activeFiles = [];
+              Radix.map(JSON.parse(raw[dirKey]), function(v, k){
+                if(v){ activeFiles.push(k); }
+              });
+              activeFiles.sort();
+              function home(k){
+                var h = '!';
+                for(var fi = 0; fi < activeFiles.length; fi++){
+                  if(activeFiles[fi] <= k){ h = activeFiles[fi]; }
+                }
+                return h;
+              }
+              var seen = {};
+              var mislocated = 0;
+              var dupes = 0;
+              var unparsable = 0;
+              var onDiskCount = 0;
+              Object.keys(raw).forEach(function(ef){
+                if(ef === dirKey){ return }
+                var fname = decodeURIComponent(ef);
+                var parsed;
+                try{ parsed = JSON.parse(raw[ef]); }catch(e){ unparsable++; return; }
+                Radix.map(parsed, function(v, k){
+                  onDiskCount++;
+                  if(home(k) !== fname){ mislocated++; }
+                  if(seen[k]){ dupes++; }
+                  seen[k] = v;
+                });
+              });
+              expect(unparsable).to.be(0);
+              expect(mislocated).to.be(0);
+              expect(dupes).to.be(0);
+              expect(onDiskCount).to.be(total);
+              done();
+            }
+          });
+        });
+      }
+
+      for(var w = 0; w < waves; w++){
+        (function(waveIdx){
+          setTimeout(function(){
+            for(var i = 0; i < perWave; i++){
+              var idx = waveIdx * perWave + i;
+              var k = 'm_' + ('0000' + idx).slice(-4);
+              var v = 'val_' + idx + '_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
+              expected[k] = v;
+              rad(k, v, function(err){
+                expect(err).to.not.be.ok();
+                if(--pendingWrites === 0){ tryFinish(); }
+              });
+            }
+            rad('m_' + ('0000' + (waveIdx * perWave)).slice(-4), function(errRead){
+              expect(errRead).to.not.be.ok();
+              if(--pendingReads === 0){ tryFinish(); }
+            });
+          }, waveIdx * 6);
+        })(w);
+      }
+    });
   });
 
 });
