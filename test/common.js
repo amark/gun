@@ -121,6 +121,7 @@ describe('Gun', function(){
 				});
 			});
 
+			// yson bug found thanks to @SEBK4C for finding
 			it('preserves key names across slice yields', function(done){
 				var obj = {
 					alpha: {':': {'#': 'pub/123'}, '>': {state: 1700000000000}},

@@ -566,6 +566,189 @@ var names = ["Adalard","Adora","Aia","Albertina","Alfie","Allyn","Amabil","Ammam
 
   });
 
+  // P0 split & concurrent-write durability tests:
+  // - Split data-loss issue & mechanism documented by @SEBK4C 
+  // - Cache invalidation / concurrent write ordering insights informed by @mblaney 
+  describe('Radisk split & durability (P0)', function(){
+    this.timeout(1000 * 15);
+    var seq = 0;
+
+    function createMemAsyncStore(delayMs){
+      var store = {};
+      return {
+        get: function(f, cb){
+          setTimeout(function(){ cb(null, store[f]); }, 2);
+        },
+        put: function(f, d, cb){
+          setTimeout(function(){ store[f] = d; cb(null, 1); }, delayMs);
+        },
+        list: function(cb){
+          Object.keys(store).forEach(function(k){ cb(k); });
+          cb();
+        }
+      };
+    }
+
+    function runConfigurableSplitTest(opts, done){
+      var count = opts.count;
+      var chunk = opts.chunk;
+      var dir = opts.dir;
+      var rad = Radisk({ file: dir, chunk: chunk, until: 1, store: opts.store });
+      var expected = {};
+      var pending = count + 1;
+      var acks = 0;
+      var injected = false;
+
+      function onAck(err){
+        expect(err).to.not.be.ok();
+        if(++acks < pending){ return }
+        setTimeout(function(){
+          delete Radisk.has[dir];
+          var rad2 = Radisk({ file: dir, chunk: chunk, until: 1, store: opts.readStore || opts.store });
+          var keys = Object.keys(expected);
+          var rp = keys.length;
+          var missing = [];
+          keys.forEach(function(rk){
+            rad2(rk, function(err, data){
+              if(err || data !== expected[rk]){ missing.push(rk); }
+              if(--rp === 0){
+                opts.cleanup && opts.cleanup();
+                expect(missing).to.be.eql([]);
+                done();
+              }
+            });
+          });
+        }, 50);
+      }
+
+      opts.onRad && opts.onRad(rad, function(){
+        if(!injected){
+          injected = true;
+          expected['b_late'] = 'must_not_be_lost';
+          rad('b_late', 'must_not_be_lost', onAck);
+        }
+      });
+
+      rad('init', 'ok', function(err){
+        expect(err).to.not.be.ok();
+        expected['init'] = 'ok';
+        for(var i = 0; i < count; i++){
+          var k = 'a_' + ('0000' + i).slice(-4);
+          var v = 'val_' + i + '_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
+          expected[k] = v;
+          rad(k, v, onAck);
+        }
+        setTimeout(function(){
+          if(!injected){
+            injected = true;
+            expected['b_late'] = 'must_not_be_lost';
+            rad('b_late', 'must_not_be_lost', onAck);
+          }
+        }, opts.lateDelayMs || 5);
+      });
+    }
+
+    it('in-memory async mock: passes when count stays below split threshold (count=5)', function(done){
+      var dir = 'rad_mem_nosplit_' + (++seq);
+      runConfigurableSplitTest({
+        count: 5,
+        chunk: 500,
+        dir: dir,
+        store: createMemAsyncStore(15)
+      }, done);
+    });
+
+    it('in-memory async mock: loses acknowledged write during file split (count=100)', function(done){
+      var dir = 'rad_mem_split_' + (++seq);
+      runConfigurableSplitTest({
+        count: 100,
+        chunk: 500,
+        dir: dir,
+        store: createMemAsyncStore(15)
+      }, done);
+    });
+
+    it('real storage adapter: passes without split (count=5) and loses write during split (count=100)', function(done){
+      var Store = (Gun.window && Gun.window.RindexedDB) || require('../../lib/rfs');
+      var cleanup = function(d){
+        if(!Gun.window){ try{ require('../../lib/fsrm')(d) }catch(e){} }
+      };
+
+      function runReal(count, next){
+        var dir = 'radatatest_split_' + (++seq);
+        var realStore = Store({ file: dir, chunk: 500 });
+        var radRef = null;
+        var injectFn = null;
+        var splitHooked = false;
+        var wrappedStore = {
+          get: function(f, c){ return realStore.get(f, c); },
+          list: realStore.list ? function(c){ return realStore.list(c); } : undefined,
+          put: function(f, d, c){
+            // Delay the split sub-file put slightly so 'b_late' flushes in the split window
+            if(!splitHooked && f !== '!' && f !== encodeURIComponent(String.fromCharCode(28))){
+              splitHooked = true;
+              injectFn && injectFn();
+              return setTimeout(function(){ realStore.put(f, d, c); }, 15);
+            }
+            return realStore.put(f, d, c);
+          }
+        };
+        runConfigurableSplitTest({
+          count: count,
+          chunk: 500,
+          dir: dir,
+          store: wrappedStore,
+          readStore: realStore,
+          lateDelayMs: 20,
+          onRad: function(rad, inject){ radRef = rad; injectFn = inject; },
+          cleanup: function(){ cleanup(dir); }
+        }, next);
+      }
+
+      runReal(5, function(){
+        runReal(100, done);
+      });
+    });
+
+    it('in-memory async mock: first-write r.find.add race overwrites concurrent writes', function(done){
+      var dir = 'rad_mem_firstwrite_' + (++seq);
+      var store = createMemAsyncStore(15);
+      var rad = Radisk({ file: dir, chunk: 500, until: 1, store: store });
+      var count = 5;
+      var pending = count;
+
+      function check(){
+        if(--pending > 0){ return }
+        setTimeout(function(){
+          delete Radisk.has[dir];
+          var rad2 = Radisk({ file: dir, chunk: 500, until: 1, store: store });
+          var rp = count;
+          var missing = [];
+          for(var j = 0; j < count; j++){
+            (function(idx){
+              var k = 'k' + idx;
+              rad2(k, function(err, val){
+                if(err || val !== 'v' + idx){ missing.push(k); }
+                if(--rp === 0){
+                  expect(missing).to.be.eql([]);
+                  done();
+                }
+              });
+            })(j);
+          }
+        }, 80);
+      }
+
+      for(var i = 0; i < count; i++){
+        (function(idx){
+          setTimeout(function(){
+            rad('k' + idx, 'v' + idx, check);
+          }, idx * 3);
+        })(i);
+      }
+    });
+  });
+
 });
 
 }());
