@@ -3951,12 +3951,31 @@ describe('Gun', function(){
 			},100)
 		});
 
-		it('bad key isolation: returns err ack while saving remaining healthy keys and nodes', function(done){
-			var gun = Gun({ radisk: false, localStorage: false, multicast: false, axe: false, peers: [] });
+		it('bad key isolation: returns err ack to local and remote sender while forwarding/saving healthy keys', function(done){
+			var gun = Gun({ radisk: false, localStorage: false, multicast: false, axe: false, peers: [], WebSocket: function(){} });
 			var root = gun._;
-			var msgId = 'test_bad_key_' + (+new Date);
-			var gotAcks = [];
+			var mesh = root.opt.mesh;
+			var localId = 'test_bad_local_' + (+new Date);
+			var localAllBadId = 'test_bad_local_all_' + (+new Date);
+			var wireId = 'test_bad_wire_' + (+new Date);
+			var wireAllBadId = 'test_bad_wire_all_' + (+new Date);
+			var localAcks = [];
 			var putItems = {};
+			var sentA = [];
+			var sentC = [];
+
+			function collect(arr){
+				return function(raw){
+					var p = JSON.parse(raw);
+					if(p instanceof Array){ p.forEach(function(m){ arr.push(m); }); }
+					else { arr.push(p); }
+				};
+			}
+
+			var peerA = { id: 'peerA', wire: { send: collect(sentA) } };
+			var peerC = { id: 'peerC', wire: { send: collect(sentC) } };
+			mesh.hi(peerA);
+			mesh.hi(peerC);
 
 			root.on('put', function(msg){
 				this.to.next(msg);
@@ -3969,15 +3988,16 @@ describe('Gun', function(){
 			});
 
 			root.on('in', function(msg){
-				if(msg && msg['@'] === msgId){
-					gotAcks.push(msg);
+				if(msg && (msg['@'] === localId || msg['@'] === localAllBadId)){
+					localAcks.push(msg);
 				}
 				this.to.next(msg);
 			});
 
 			var now = Gun.state();
+			// 1) Local mixed put (4 bad items + 3 healthy keys)
 			root.on('in', {
-				'#': msgId,
+				'#': localId,
 				put: {
 					node_a: {
 						_: { '#': 'node_a', '>': { good_before: now, bad_val: now, good_after: now } },
@@ -3986,6 +4006,10 @@ describe('Gun', function(){
 						bad_val: [1, 2, 3],
 						good_after: 'ok2'
 					},
+					bad_only: {
+						_: { '#': 'bad_only', '>': {} },
+						x: 'nostate'
+					},
 					bad_node: null,
 					node_b: {
 						_: { '#': 'node_b', '>': { healthy: now } },
@@ -3993,24 +4017,90 @@ describe('Gun', function(){
 					}
 				}
 			});
+			// 2) Remote peerA mixed put (4 bad items + 3 healthy keys)
+			mesh.hear(JSON.stringify({
+				'#': wireId,
+				put: {
+					r_node_a: {
+						_: { '#': 'r_node_a', '>': { good_before: now, bad_val: now, good_after: now } },
+						good_before: 'rok1',
+						bad_nostate: 'r_skip',
+						bad_val: [4, 5],
+						good_after: 'rok2'
+					},
+					r_bad_only: {
+						_: { '#': 'r_bad_only', '>': {} },
+						x: 'r_nostate'
+					},
+					r_bad_node: null,
+					r_node_b: {
+						_: { '#': 'r_node_b', '>': { healthy: now } },
+						healthy: 'r_saved'
+					}
+				}
+			}), peerA);
+			// 3) Remote peerA all-bad put
+			mesh.hear(JSON.stringify({ '#': wireAllBadId, put: { only_bad: null } }), peerA);
+			// 4) Local all-bad put
+			root.on('in', { '#': localAllBadId, put: { only_bad_local: null } });
 
 			setTimeout(function(){
 				try{
-					expect(gotAcks.length).to.be(1);
-					expect(gotAcks[0].err).to.be.ok();
+					function filterMsg(list, pred){
+						var out = [];
+						for(var i = 0; i < list.length; i++){ if(pred(list[i])){ out.push(list[i]); } }
+						return out;
+					}
+					// Local sender got exactly 1 err ack per bad message (no flooding) + ok ack from storage for localId
+					expect(filterMsg(localAcks, function(m){ return m['@'] === localId && m.err; }).length).to.be(1);
+					expect(filterMsg(localAcks, function(m){ return m['@'] === localId && m.ok; }).length).to.be(1);
+					expect(filterMsg(localAcks, function(m){ return m['@'] === localAllBadId && m.err; }).length).to.be(1);
+					// Storage & graph saved only healthy keys/nodes
 					expect(putItems['node_a.good_before']).to.be('ok1');
 					expect(putItems['node_a.good_after']).to.be('ok2');
 					expect(putItems['node_b.healthy']).to.be('still_saved');
 					expect(putItems['node_a.bad_nostate']).to.be(undefined);
 					expect(putItems['node_a.bad_val']).to.be(undefined);
-					expect(root.graph.node_a).to.be.ok();
-					expect(root.graph.node_a.good_before).to.be('ok1');
-					expect(root.graph.node_a.good_after).to.be('ok2');
-					expect(root.graph.node_a.bad_nostate).to.be(undefined);
-					expect(root.graph.node_a.bad_val).to.be(undefined);
+					expect(putItems['r_node_a.good_before']).to.be('rok1');
+					expect(putItems['r_node_a.good_after']).to.be('rok2');
+					expect(putItems['r_node_b.healthy']).to.be('r_saved');
+					expect(putItems['r_node_a.bad_nostate']).to.be(undefined);
+					expect(putItems['r_node_a.bad_val']).to.be(undefined);
 					expect(root.graph.bad_node).to.be(undefined);
-					expect(root.graph.node_b).to.be.ok();
+					expect(root.graph.bad_only).to.be(undefined);
+					expect(root.graph.r_bad_node).to.be(undefined);
+					expect(root.graph.r_bad_only).to.be(undefined);
+					expect(root.graph.node_a.good_after).to.be('ok2');
 					expect(root.graph.node_b.healthy).to.be('still_saved');
+					expect(root.graph.r_node_a.good_after).to.be('rok2');
+					expect(root.graph.r_node_b.healthy).to.be('r_saved');
+					// Remote sender peerA got exactly 1 err ack for wireId and wireAllBadId, and NOT its own wire1 put echoed back
+					expect(filterMsg(sentA, function(m){ return m['@'] === wireId && m.err; }).length).to.be(1);
+					expect(filterMsg(sentA, function(m){ return m['@'] === wireAllBadId && m.err; }).length).to.be(1);
+					expect(filterMsg(sentA, function(m){ return m['#'] === wireId && m.put; }).length).to.be(0);
+					// Other peerC received cleaned local1 & wire1 puts with ONLY healthy keys/nodes and NO bad keys/nodes/err acks/all-bad puts
+					var cLocal = filterMsg(sentC, function(m){ return m['#'] === localId && m.put; })[0];
+					var cWire = filterMsg(sentC, function(m){ return m['#'] === wireId && m.put; })[0];
+					expect(cLocal).to.be.ok();
+					expect(cLocal.put.node_a.good_before).to.be('ok1');
+					expect(cLocal.put.node_a.good_after).to.be('ok2');
+					expect(cLocal.put.node_a.bad_nostate).to.be(undefined);
+					expect(cLocal.put.node_a.bad_val).to.be(undefined);
+					expect(cLocal.put.node_a._['>'].bad_val).to.be(undefined);
+					expect((cLocal.put.bad_only || {}).x).to.be(undefined);
+					expect(cLocal.put.bad_node).to.be(undefined);
+					expect(cLocal.put.node_b.healthy).to.be('still_saved');
+					expect(cWire).to.be.ok();
+					expect(cWire.put.r_node_a.good_before).to.be('rok1');
+					expect(cWire.put.r_node_a.good_after).to.be('rok2');
+					expect(cWire.put.r_node_a.bad_nostate).to.be(undefined);
+					expect(cWire.put.r_node_a.bad_val).to.be(undefined);
+					expect(cWire.put.r_node_a._['>'].bad_val).to.be(undefined);
+					expect((cWire.put.r_bad_only || {}).x).to.be(undefined);
+					expect(cWire.put.r_bad_node).to.be(undefined);
+					expect(cWire.put.r_node_b.healthy).to.be('r_saved');
+					expect(filterMsg(sentC, function(m){ return m['#'] === localAllBadId || m['#'] === wireAllBadId; }).length).to.be(0);
+					expect(filterMsg(sentC, function(m){ return m['@'] === wireId || m['@'] === wireAllBadId; }).length).to.be(0);
 					done();
 				}catch(e){
 					done(e);

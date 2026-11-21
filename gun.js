@@ -539,14 +539,17 @@
 				ctx.stun = 1;
 				var nl = Object.keys(put);//.sort(); // TODO: This is unbounded operation, large graphs will be slower. Write our own CPU scheduled sort? Or somehow do it in below? Keys itself is not O(1) either, create ES5 shim over ?weak map? or custom which is constant.
 				console.STAT && console.STAT(S, ((DBG||ctx).pk = +new Date) - S, 'put sort');
-				var ni = 0, nj, kl, soul, node, states, err, tmp;
+				var ni = 0, nj, kl, soul, node, states, err, bad, tmp;
 				(function pop(o){
 					if(nj != ni){ nj = ni;
 						if(!(soul = nl[ni])){
 							console.STAT && console.STAT(S, ((DBG||ctx).pd = +new Date) - S, 'put');
-							if(ctx.err){ ctx.stun = 0; }
+							if(bad){
+								delete msg['##'];
+								if(!ctx.all){ msg.err = bad; }
+								root.on('in', {'@': ctx['#'], err: bad});
+							}
 							fire(ctx);
-							if(ctx.err && !ctx.all){ back(ctx); }
 							return;
 						}
 						if(!(node = put[soul])){ err = ERR+cut(soul)+"no node." } else
@@ -556,8 +559,8 @@
 						kl = Object.keys(node||{}); // TODO: .keys( is slow
 					}
 					if(err){
-						msg.err = ctx.err = ctx.err || err; // record error, skip bad node, keep processing remaining nodes.
-						err = u;
+						bad = bad || err; err = u;
+						delete put[soul];
 						++ni; kl = null; pop(o);
 						return;
 					}
@@ -565,8 +568,8 @@
 					while(o++ < 9 && (key = kl[i++])){
 						if('_' === key){ continue }
 						var val = node[key], state = states[key];
-						if(u === state){ msg.err = ctx.err = ctx.err || (ERR+cut(key)+"on"+cut(soul)+"no state."); continue }
-						if(!valid(val)){ msg.err = ctx.err = ctx.err || (ERR+cut(key)+"on"+cut(soul)+"bad "+(typeof val)+cut(val)); continue }
+						if(u === state){ bad = bad || (ERR+cut(key)+"on"+cut(soul)+"no state."); delete node[key]; continue }
+						if(!valid(val)){ bad = bad || (ERR+cut(key)+"on"+cut(soul)+"bad "+(typeof val)+cut(val)); delete node[key]; delete states[key]; continue }
 						//ctx.all++; //ctx.ack[soul+key] = '';
 						ham(val, key, soul, state, msg);
 						++C; // courtesy count;
