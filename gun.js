@@ -544,7 +544,9 @@
 					if(nj != ni){ nj = ni;
 						if(!(soul = nl[ni])){
 							console.STAT && console.STAT(S, ((DBG||ctx).pd = +new Date) - S, 'put');
+							if(ctx.err){ ctx.stun = 0; }
 							fire(ctx);
+							if(ctx.err && !ctx.all){ back(ctx); }
 							return;
 						}
 						if(!(node = put[soul])){ err = ERR+cut(soul)+"no node." } else
@@ -554,17 +556,17 @@
 						kl = Object.keys(node||{}); // TODO: .keys( is slow
 					}
 					if(err){
-						msg.err = ctx.err = err; // invalid data should error and stun the message.
-						fire(ctx);
-						//console.log("handle error!", err) // handle!
+						msg.err = ctx.err = ctx.err || err; // record error, skip bad node, keep processing remaining nodes.
+						err = u;
+						++ni; kl = null; pop(o);
 						return;
 					}
 					var i = 0, key; o = o || 0;
 					while(o++ < 9 && (key = kl[i++])){
 						if('_' === key){ continue }
 						var val = node[key], state = states[key];
-						if(u === state){ err = ERR+cut(key)+"on"+cut(soul)+"no state."; break }
-						if(!valid(val)){ err = ERR+cut(key)+"on"+cut(soul)+"bad "+(typeof val)+cut(val); break }
+						if(u === state){ msg.err = ctx.err = ctx.err || (ERR+cut(key)+"on"+cut(soul)+"no state."); continue }
+						if(!valid(val)){ msg.err = ctx.err = ctx.err || (ERR+cut(key)+"on"+cut(soul)+"bad "+(typeof val)+cut(val)); continue }
 						//ctx.all++; //ctx.ack[soul+key] = '';
 						ham(val, key, soul, state, msg);
 						++C; // courtesy count;

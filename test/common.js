@@ -8239,6 +8239,55 @@ describe('Gun', function(){
 		// 0: fluffy
 		// 1: fluff
 		*/
+
+		it('bad key isolation: returns err ack while saving remaining healthy keys and nodes', function(done){
+			var gun = Gun({ radisk: false, localStorage: false, multicast: false, axe: false, peers: [] });
+			var root = gun._;
+			var msgId = 'test_bad_key_' + (+new Date);
+			var gotAck = null;
+
+			root.on('in', function(msg){
+				if(msg && msg['@'] === msgId){
+					gotAck = msg;
+				}
+				this.to.next(msg);
+			});
+
+			var now = Gun.state();
+			root.on('in', {
+				'#': msgId,
+				put: {
+					node_a: {
+						_: { '#': 'node_a', '>': { good_before: now, bad_val: now, good_after: now } },
+						good_before: 'ok1',
+						bad_nostate: 'should_skip_nostate',
+						bad_val: [1, 2, 3],
+						good_after: 'ok2'
+					},
+					node_b: {
+						_: { '#': 'node_b', '>': { healthy: now } },
+						healthy: 'still_saved'
+					}
+				}
+			});
+
+			setTimeout(function(){
+				try{
+					expect(gotAck).to.be.ok();
+					expect(gotAck.err).to.be.ok();
+					expect(root.graph.node_a).to.be.ok();
+					expect(root.graph.node_a.good_before).to.be('ok1');
+					expect(root.graph.node_a.good_after).to.be('ok2');
+					expect(root.graph.node_a.bad_nostate).to.be(undefined);
+					expect(root.graph.node_a.bad_val).to.be(undefined);
+					expect(root.graph.node_b).to.be.ok();
+					expect(root.graph.node_b.healthy).to.be('still_saved');
+					done();
+				}catch(e){
+					done(e);
+				}
+			}, 100);
+		});
 	});
 
 	describe('localStorage', function(){
