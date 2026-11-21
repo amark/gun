@@ -160,7 +160,14 @@ describe('Gun', function(){
 				var samples = [
 					{ input: '{"a":"hello, world","b":1}', ok: true, expectVal: { a: 'hello, world', b: 1 } },
 					{ input: '["a,b","c"]', ok: true, expectVal: ['a,b', 'c'] },
+					{ input: '[{"a":0},"with, comma"]', ok: true, expectVal: [{ a: 0 }, 'with, comma'] },
+					{ input: '[[false],"x}y"]', ok: true, expectVal: [[false], 'x}y'] },
 					{ input: '{"a":"unterminated', ok: false },
+					{ input: '{"a":"', ok: false },
+					{ input: '{"a":1', ok: false },
+					{ input: '[1,2', ok: false },
+					{ input: '[1}', ok: false },
+					{ input: '{"a":1]', ok: false },
 					{ input: '"\u001fc\\end', ok: false },
 					{ input: '{"a":"\\x\x01bad"}', ok: false },
 					{ input: '}}]]garbage', ok: false }
@@ -177,16 +184,76 @@ describe('Gun', function(){
 						if(settled){ return }
 						settled = true;
 						clearTimeout(to);
-						if(s.ok){
-							expect(err).to.not.be.ok();
-							expect(val).to.eql(s.expectVal);
-						} else {
-							expect(err).to.be.ok();
+						try{
+							if(s.ok){
+								expect(err).to.not.be.ok();
+								expect(val).to.eql(s.expectVal);
+							} else {
+								expect(err).to.be.ok();
+							}
+							next();
+						}catch(e){
+							done(e);
 						}
-						next();
 					});
 				}
 				next();
+			});
+
+			it('yson.parseAsync fuzz matches JSON.parse across nested objects, arrays, escapes, and small slice yields', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				this.timeout(9000);
+				var seed = 1;
+				function rnd(){ seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+				function rkey(){
+					var ks = ['#', '>', ':', 'name', 'p' + Math.floor(rnd() * 1e4), 'a"b', 'k\\e', 'ü', ''];
+					return ks[Math.floor(rnd() * ks.length)];
+				}
+				function rval(d){
+					var r = rnd();
+					if(d > 3 || r < 0.3){
+						var vs = [1795043866633.1072, -2, 0, 'str', 'with, comma', 'x}y', 'a]b', 'a[b', true, false, null, ''];
+						return vs[Math.floor(rnd() * vs.length)];
+					}
+					if(r < 0.45){
+						var arr = [], n = Math.floor(rnd() * 4);
+						for(var ai = 0; ai < n; ai++){ arr.push(rval(d + 1)); }
+						return arr;
+					}
+					var o = {}, m = Math.floor(rnd() * 6);
+					for(var oi = 0; oi < m; oi++){ o[rkey() + oi] = rval(d + 1); }
+					return o;
+				}
+				var cases = [
+					'[]',
+					'{}',
+					'[[]]',
+					'[[[]],[],[1,[2,[3]]]]',
+					'[{"a":0},"with, comma"]',
+					'[[false],"x}y"]',
+					'{"":{"":[1,{"":"x,y"}]}}'
+				];
+				for(var c = 0; c < 150; c++){
+					var obj = (c % 6 === 0) ? rval(0) : { root: rval(0), ':': { '#': 'p' + c }, '>': 1795043866633.1 + c };
+					cases.push(JSON.stringify(obj));
+				}
+				var sizes = [3, 5, 7, 11, 13];
+				var ci = 0, si = 0;
+				(function next(){
+					if(ci >= cases.length){ return done(); }
+					var text = cases[ci], M = sizes[si++];
+					if(si >= sizes.length){ si = 0; ci++; }
+					JSON.parseAsync(text, function(err, got){
+						try{
+							var want = JSON.parse(text);
+							expect(err).to.not.be.ok();
+							expect(JSON.stringify(got)).to.be(JSON.stringify(want));
+							next();
+						}catch(e){
+							done(new Error('YSON fuzz mismatch M=' + M + ' text=' + text.slice(0, 120) + ': ' + e.message));
+						}
+					}, null, M);
+				}());
 			});
 		});
 
@@ -3882,6 +3949,73 @@ describe('Gun', function(){
 					},50);
 				});
 			},100)
+		});
+
+		it('bad key isolation: returns err ack while saving remaining healthy keys and nodes', function(done){
+			var gun = Gun({ radisk: false, localStorage: false, multicast: false, axe: false, peers: [] });
+			var root = gun._;
+			var msgId = 'test_bad_key_' + (+new Date);
+			var gotAcks = [];
+			var putItems = {};
+
+			root.on('put', function(msg){
+				this.to.next(msg);
+				if(!msg || !msg.put || !msg.put['#']){ return }
+				putItems[msg.put['#'] + '.' + msg.put['.']] = msg.put[':'];
+				var aid = msg['#'];
+				setTimeout(function(){
+					root.on('in', { '@': aid, ok: 1 });
+				}, 5);
+			});
+
+			root.on('in', function(msg){
+				if(msg && msg['@'] === msgId){
+					gotAcks.push(msg);
+				}
+				this.to.next(msg);
+			});
+
+			var now = Gun.state();
+			root.on('in', {
+				'#': msgId,
+				put: {
+					node_a: {
+						_: { '#': 'node_a', '>': { good_before: now, bad_val: now, good_after: now } },
+						good_before: 'ok1',
+						bad_nostate: 'should_skip_nostate',
+						bad_val: [1, 2, 3],
+						good_after: 'ok2'
+					},
+					bad_node: null,
+					node_b: {
+						_: { '#': 'node_b', '>': { healthy: now } },
+						healthy: 'still_saved'
+					}
+				}
+			});
+
+			setTimeout(function(){
+				try{
+					expect(gotAcks.length).to.be(1);
+					expect(gotAcks[0].err).to.be.ok();
+					expect(putItems['node_a.good_before']).to.be('ok1');
+					expect(putItems['node_a.good_after']).to.be('ok2');
+					expect(putItems['node_b.healthy']).to.be('still_saved');
+					expect(putItems['node_a.bad_nostate']).to.be(undefined);
+					expect(putItems['node_a.bad_val']).to.be(undefined);
+					expect(root.graph.node_a).to.be.ok();
+					expect(root.graph.node_a.good_before).to.be('ok1');
+					expect(root.graph.node_a.good_after).to.be('ok2');
+					expect(root.graph.node_a.bad_nostate).to.be(undefined);
+					expect(root.graph.node_a.bad_val).to.be(undefined);
+					expect(root.graph.bad_node).to.be(undefined);
+					expect(root.graph.node_b).to.be.ok();
+					expect(root.graph.node_b.healthy).to.be('still_saved');
+					done();
+				}catch(e){
+					done(e);
+				}
+			}, 120);
 		});
 
 		it('Multiple subscribes should trigger', function(done){
@@ -8273,58 +8407,62 @@ describe('Gun', function(){
 		// 0: fluffy
 		// 1: fluff
 		*/
-
-		it('bad key isolation: returns err ack while saving remaining healthy keys and nodes', function(done){
-			var gun = Gun({ radisk: false, localStorage: false, multicast: false, axe: false, peers: [] });
-			var root = gun._;
-			var msgId = 'test_bad_key_' + (+new Date);
-			var gotAck = null;
-
-			root.on('in', function(msg){
-				if(msg && msg['@'] === msgId){
-					gotAck = msg;
-				}
-				this.to.next(msg);
-			});
-
-			var now = Gun.state();
-			root.on('in', {
-				'#': msgId,
-				put: {
-					node_a: {
-						_: { '#': 'node_a', '>': { good_before: now, bad_val: now, good_after: now } },
-						good_before: 'ok1',
-						bad_nostate: 'should_skip_nostate',
-						bad_val: [1, 2, 3],
-						good_after: 'ok2'
-					},
-					node_b: {
-						_: { '#': 'node_b', '>': { healthy: now } },
-						healthy: 'still_saved'
-					}
-				}
-			});
-
-			setTimeout(function(){
-				try{
-					expect(gotAck).to.be.ok();
-					expect(gotAck.err).to.be.ok();
-					expect(root.graph.node_a).to.be.ok();
-					expect(root.graph.node_a.good_before).to.be('ok1');
-					expect(root.graph.node_a.good_after).to.be('ok2');
-					expect(root.graph.node_a.bad_nostate).to.be(undefined);
-					expect(root.graph.node_a.bad_val).to.be(undefined);
-					expect(root.graph.node_b).to.be.ok();
-					expect(root.graph.node_b.healthy).to.be('still_saved');
-					done();
-				}catch(e){
-					done(e);
-				}
-			}, 100);
-		});
 	});
 
 	describe('localStorage', function(){
+		it("issue #1377: ignores unsolicited wire puts while saving local root and nested puts", function(done){
+			var lsKey = 'lS1377_' + String.random(6), g, readSaved;
+			if(Gun.window && Gun.window.localStorage){
+				Gun.window.localStorage.removeItem(lsKey);
+				var prevTesting = Gun.TESTING;
+				Gun.TESTING = false;
+				try{
+					g = Gun({file: lsKey, peers: [], radisk: false, localStorage: true});
+				}finally{
+					Gun.TESTING = prevTesting;
+				}
+				readSaved = function(){ return JSON.parse(Gun.window.localStorage.getItem(lsKey) || '{}') };
+			} else {
+				var fs = require('fs'), path = require('path'), vm = require('vm');
+				var store = {};
+				var ls = {
+					getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null },
+					setItem: function(k, v){ store[k] = v },
+					removeItem: function(k){ delete store[k] }
+				};
+				var win = {localStorage: ls, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console};
+				win.window = win;
+				win.self = win;
+				vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../gun.js'), 'utf8'), win);
+				g = win.Gun({file: lsKey, peers: [], localStorage: true});
+				readSaved = function(){ return JSON.parse(store[lsKey] || '{}') };
+			}
+			g.get('myroot').put({a: 1, nested: {x: 42}});
+			g._.on('in', {
+				'#': 'unsolicited-spam-msg',
+				put: {'spam-soul': {_: {'#': 'spam-soul', '>': {spam: Date.now()}}, spam: 'junk'}}
+			});
+			var tries = 0;
+			(function checkSaved(){
+				var saved = readSaved();
+				if((!saved['myroot'] || !saved['myroot/nested']) && ++tries < 20){
+					setTimeout(checkSaved, 50);
+					return;
+				}
+				try{
+					expect(saved['myroot']).to.be.ok();
+					expect(saved['myroot/nested']).to.be.ok();
+					expect(saved['spam-soul']).to.be(undefined);
+					done();
+				}catch(e){
+					done(e);
+				}finally{
+					if(Gun.window && Gun.window.localStorage){
+						Gun.window.localStorage.removeItem(lsKey);
+					}
+				}
+			}());
+		});
 		it("err", function(done){
 			this.timeout(9000);
 			var localStorage = localStorage || {clear:function(){}};
@@ -8351,43 +8489,6 @@ describe('Gun', function(){
 				//console.log("ack:", ack)
 				done(); done.c = 1;
 			});
-		});
-		it("issue #1377: ignores unsolicited wire puts while saving local root and nested puts", function(done){
-			var lsKey = 'lS1377_' + String.random(6), g, readSaved;
-			if(Gun.window && Gun.window.localStorage){
-				Gun.window.localStorage.removeItem(lsKey);
-				g = Gun({file: lsKey, peers: [], radisk: false, localStorage: true});
-				readSaved = function(){ return JSON.parse(Gun.window.localStorage.getItem(lsKey) || '{}') };
-			} else {
-				var fs = require('fs'), path = require('path'), vm = require('vm');
-				var store = {};
-				var ls = {
-					getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null },
-					setItem: function(k, v){ store[k] = v },
-					removeItem: function(k){ delete store[k] }
-				};
-				var win = {localStorage: ls, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console};
-				win.window = win;
-				win.self = win;
-				vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../gun.js'), 'utf8'), win);
-				g = win.Gun({file: lsKey, peers: [], localStorage: true});
-				readSaved = function(){ return JSON.parse(store[lsKey] || '{}') };
-			}
-			g.get('myroot').put({a: 1, nested: {x: 42}});
-			g._.on('in', {
-				'#': 'unsolicited-spam-msg',
-				put: {'spam-soul': {_: {'#': 'spam-soul', '>': {spam: Date.now()}}, spam: 'junk'}}
-			});
-			setTimeout(function(){
-				var saved = readSaved();
-				expect(saved['myroot']).to.be.ok();
-				expect(saved['myroot/nested']).to.be.ok();
-				expect(saved['spam-soul']).to.be(undefined);
-				if(Gun.window && Gun.window.localStorage){
-					Gun.window.localStorage.removeItem(lsKey);
-				}
-				done();
-			}, 150);
 		});
 	});
 
