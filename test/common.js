@@ -154,6 +154,40 @@ describe('Gun', function(){
 					}, null, M);
 				}());
 			});
+
+			it('yson.parseAsync handles malformed inputs and commas inside strings without crashing', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				var samples = [
+					{ input: '{"a":"hello, world","b":1}', ok: true, expectVal: { a: 'hello, world', b: 1 } },
+					{ input: '["a,b","c"]', ok: true, expectVal: ['a,b', 'c'] },
+					{ input: '{"a":"unterminated', ok: false },
+					{ input: '"\u001fc\\end', ok: false },
+					{ input: '{"a":"\\x\x01bad"}', ok: false },
+					{ input: '}}]]garbage', ok: false }
+				];
+				var i = 0;
+				function next(){
+					if(i >= samples.length){ return done(); }
+					var s = samples[i++];
+					var settled = false;
+					var to = setTimeout(function(){
+						if(!settled){ settled = true; done(new Error('yson.parseAsync timeout on: ' + s.input)); }
+					}, 500);
+					JSON.parseAsync(s.input, function(err, val){
+						if(settled){ return }
+						settled = true;
+						clearTimeout(to);
+						if(s.ok){
+							expect(err).to.not.be.ok();
+							expect(val).to.eql(s.expectVal);
+						} else {
+							expect(err).to.be.ok();
+						}
+						next();
+					});
+				}
+				next();
+			});
 		});
 
 		describe('Type Check', function(){
