@@ -32,4 +32,9 @@ RUN echo "{ \"sha\": \"$SHA\" }" > version.json
 RUN cat version.json
 EXPOSE 8080
 EXPOSE 8765
-CMD ["npm","start"]
+# node (not npm) as PID 1 so SIGTERM reaches lib/restart.js's cluster master.
+# Docker's restart policy brings the container back if that master exits.
+# Persist graph data and certs:
+#   -v gun-radata:/work/radata -v gun-pki:/root/.pki
+VOLUME ["/work/radata", "/root/.pki"]
+CMD ["node", "examples/http.js"]
