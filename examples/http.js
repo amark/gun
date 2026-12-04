@@ -10,7 +10,7 @@
 		opt.key = fs.readFileSync(env.HTTPS_KEY);
 		opt.cert = fs.readFileSync(env.HTTPS_CERT);
 		opt.minVersion = env.TLS_MIN || 'TLSv1.2';
-		var curve = env.TLS_CURVE || 'X25519MLKEM768:X25519:P-384'; // default post quantum
+		var curve = env.TLS_CURVE || 'X25519MLKEM768:X25519:P-384:P-256'; // default post quantum >
 		try{ require('tls').createSecureContext({ ecdhCurve: curve }); opt.ecdhCurve = curve }catch(e){}
 		opt.server = require('https').createServer(opt, GUN.serve(opt.WWW));
 		require('http').createServer(function(req, res){

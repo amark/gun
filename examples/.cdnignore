@@ -26,3 +26,4 @@ id_ed25519*
 pass
 radata
 radata/
+*.bak-*
