@@ -1,1 +1,1 @@
-web: node --inspect examples/http.js
+web: npm start

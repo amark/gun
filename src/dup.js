@@ -2,7 +2,7 @@
 
 require('./shim');
 function Dup(opt){
-	var dup = {s:{}}, s = dup.s;
+	var dup = {s:Object.create(null)}, s = dup.s;
 	opt = opt || {max: 999, age: 1000 * 9};//*/ 1000 * 9 * 3};
 	dup.check = function(id){
 		if(!s[id]){ return false }

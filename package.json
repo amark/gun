@@ -1,17 +1,19 @@
 {
   "name": "gun",
-  "version": "0.2020.1241",
+  "version": "0.2020.1249",
   "description": "A realtime, decentralized, offline-first, graph data synchronization engine.",
   "types": "index.d.ts",
   "main": "index.js",
+  "bin": {
+    "gun": "./lib/exit.js"
+  },
   "browser": "browser.js",
   "ios": "browser.ios.js",
   "android": "browser.android.js",
   "scripts": {
-    "start": "node --prof examples/http.js",
+    "start": "node examples/http.js",
     "debug": "node --prof-process --preprocess -j isolate*.log > v8data.json && rm isolate*.log && echo 'drag & drop ./v8data.json into https://mapbox.github.io/flamebearer/'",
-    "https": "HTTPS_KEY=test/https/server.key HTTPS_CERT=test/https/server.crt npm start",
-    "prepublishOnly": "echo 'REMINDER: Did you run mocha --exit test/common.js, mocha --exit test/rad/migrate.js, mocha --exit test/sea/sea.js, browser test/mocha.html (with lib/radmigtmp.js if testing browser migration), and PANIC tests before publishing?' && npm run unbuild",
+    "prepublishOnly": "echo 'REMINDER: Did you do a final embedded bundle of lib/radmigtmp.js into the bottom of lib/rindexed.js, run mocha --exit test/common.js, mocha --exit test/rad/migrate.js, mocha --exit test/sea/sea.js, browser test/mocha.html & test/rad/unified.html, and PANIC tests before publishing?' && npm run unbuild",
     "test": "echo 'Did you run PANIC holy-grail, 1~X, on-recover, mocha --exit test/rad/migrate.js, browser test/mocha.html, and npm run unbuild before publishing?' && mocha",
     "testsea": "mocha test/sea/sea.js",
     "e2e": "mocha e2e/distributed.js",
@@ -53,13 +55,13 @@
   },
   "homepage": "https://github.com/amark/gun#readme",
   "engines": {
-    "node": ">=0.8.4"
+    "node": ">=7.6.0"
   },
   "tsd": {
     "directory": "types"
   },
   "dependencies": {
-    "ws": "^7.2.1"
+    "ws": "^7.5.11 || ^8.21.0"
   },
   "optionalDependencies": {
     "@peculiar/webcrypto": "^1.1.1"

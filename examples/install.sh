@@ -1,53 +1,58 @@
-#!/bin/bash
+#!/bin/sh
 
 # README
-# This will install nodejs and npm on your system,
-# should work on most places other than Windows.
-# For it to run on boot as a server, a recent OS is needed.
-# Set any environment variables before you run this,
-# like `export RAD=false` to disable storage, or
-# pass file paths of `HTTPS_CERT` & `HTTPS_KEY`, etc.
-# Copy paste and run each line into your terminal.
-# If you are on Windows, http://nodejs.org/download/ has
-# an installer that will automatically do it for you.
-# curl -o- https://raw.githubusercontent.com/amark/gun/master/examples/install.sh | bash
-# wget -O - https://raw.githubusercontent.com/amark/gun/master/examples/install.sh | bash
+# curl -fsSL https://raw.githubusercontent.com/amark/gun/master/examples/install.sh | sh
+# wget -O - https://raw.githubusercontent.com/amark/gun/master/examples/install.sh | sh
+# to install a GUN relay into current folder.
+# Should work most places other than Windows
+# macOS, Debian, Ubuntu, Fedora, RHEL, CentOS,
+# Alpine, Arch, BSD, Termux, Android, shared hosting, etc.
+# PORT=8765, VERSION=master, HTTPS_CERT, HTTPS_KEY, PUBLIC_DIR
 
+echo "installing/updating git & npm"
 #debian/ubuntu
-cd ~
-apt-get install sudo -y
-sudo apt-get update -y
-sudo apt-get install curl git git-core systemd -y
-sudo apt-get install systemctl -y
+apt-get update -y
+apt-get install -y git
+apt-get install -y git-core
+apt-get install -y nodejs npm
 #fedora/openSUSE
-sudo yum check-update -y
-sudo yum install curl git git-core systemd -y
-sudo yum install systemctl -y
+yum check-update -y
+yum install -y git
+yum install -y git-core
+yum install -y nodejs npm
+#alpine 
+apk update -y
+apk add -y git 
+apk add -y git-core
+apk add -y nodejs npm 
+#Arch
+pacman -Syu --noconfirm
+pacman -S --noconfirm git
+pacman -S --noconfirm git-core
+pacman -S --noconfirm nodejs npm
+#RHEL
+dnf install -y git
+dnf install -y git-core
+dnf install -y nodejs npm
+#zypper
+zypper --non-interactive install git
+zypper --non-interactive install git-core
+zypper --non-interactive install nodejs npm
+#android/termux
+pkg update -y
+pkg install -y git nodejs npm -y
 
-#screen -S install # You can safely CTRL+A+D to escape without stopping the process. `screen -R install` to resume. Stop all with `killall screen`. Note: May need to `sudo apt-get install screen`
-
-# install nodejs
-git clone https://github.com/isaacs/nave.git
-./nave/nave.sh usemain stable
-
-# If you just want nodejs and npm but not gun, stop here.
-#npm install gun@latest
-#cd ./node_modules/gun
-mkdir node_modules
-git clone https://github.com/amark/gun.git
-cd gun
+# gun!
+echo "installing/updating gun"
+[ -d .git ] && git status || git clone https://github.com/amark/gun . || { git clone https://github.com/amark/gun && cd gun; }
 git checkout .
-git pull
 git checkout master
-git checkout $VERSION
+git checkout "$VERSION"
 git pull
-npm install .
 
-cp ./examples/relay.service /lib/systemd/system/relay.service
-echo $PWD >> /lib/systemd/system/relay.service
-echo "fs.file-max = 999999" >> /etc/sysctl.conf
-ulimit -u unlimited
-sysctl -p /etc/sysctl.conf
-systemctl daemon-reload
-systemctl enable relay
-systemctl restart relay
+mkdir -p node_modules
+node -v || { git clone https://github.com/isaacs/nave && ./nave/nave.sh usemain stable; }
+npm install .
+[ "1" = "$EXIT" ] && exit 0
+npm start &
+echo 'if the "hello" message DOES NOT print then try again replacing `| sh` with `| sudo sh`'

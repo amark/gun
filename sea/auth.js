@@ -1,13 +1,14 @@
 ;(function(){
 
-    var User = require('./user'), SEA = User.SEA, Gun = User.GUN, noop = function(){};
+    var User = require('./user'), SEA = User.SEA, Gun = User.GUN, get = require('./shim').get, noop = function(){}, u;
     // now that we have created a user, we want to authenticate them!
     User.prototype.auth = function(...args){ // TODO: this PR with arguments need to be cleaned up / refactored.
-      var pair = typeof args[0] === 'object' && (args[0].pub || args[0].epub) ? args[0] : typeof args[1] === 'object' && (args[1].pub || args[1].epub) ? args[1] : null;
+      var pair = (get(args[0], 'pub') || get(args[0], 'epub')) ? args[0] : (get(args[1], 'pub') || get(args[1], 'epub')) ? args[1] : null;
       var alias = !pair && typeof args[0] === 'string' ? args[0] : null;
-      var pass = (alias || (pair && !(pair.priv && pair.epriv))) && typeof args[1] === 'string' ? args[1] : null;
+      var pass = (alias || (pair && !(get(pair, 'priv') && get(pair, 'epriv')))) && typeof args[1] === 'string' ? args[1] : null;
       var cb = args.filter(arg => typeof arg === 'function')[0] || null; // cb now can stand anywhere, after alias/pass or pair
       var opt = args && args.length > 1 && typeof args[args.length-1] === 'object' ? args[args.length-1] : {}; // opt is always the last parameter which typeof === 'object' and stands after cb
+      opt = (opt && 'object' === typeof opt) ? opt : {};
       var retries = 9;
       if(typeof opt.retries === 'number' && isFinite(opt.retries)){
         retries = Math.max(0, Math.floor(opt.retries));
@@ -21,15 +22,15 @@
       }
       cat.ing = true;
       
-      var act = {}, u;
+      var act = {};
       act.a = function(data){
         if(!data){ return act.b() }
-        if(!data.pub){
+        if(!get(data, 'pub')){
           var tmp = []; Object.keys(data).forEach(function(k){ if('_'==k){ return } tmp.push(data[k]) })
           return act.b(tmp);
         }
         if(act.name){ return act.f(data) }
-        act.c((act.data = data).auth);
+        act.c(get(act.data = data, 'auth'));
       }
       act.b = function(list){
         var get = (act.list = (act.list||[]).concat(list||[])).shift();
@@ -46,10 +47,11 @@
       act.c = function(auth){
         if(u === auth){ return act.b() }
         if('string' == typeof auth){ return act.c(obj_ify(auth)) } // in case of legacy
-        SEA.work(pass, (act.auth = auth).s, act.d, act.enc); // the proof of work is evidence that we've spent some time/effort trying to log in, this slows brute force.
+        var actSalt = get(act.auth = auth, 's');
+        SEA.work(pass, actSalt, act.d, act.enc); // the proof of work is evidence that we've spent some time/effort trying to log in, this slows brute force.
       }
       act.d = function(proof){
-        SEA.decrypt(act.auth.ek, proof, act.e, act.enc);
+        SEA.decrypt(get(act.auth, 'ek'), proof, act.e, act.enc);
       }
       act.e = function(half){
         if(u === half){
@@ -64,10 +66,14 @@
       }
       act.f = function(pair){
         var half = act.half || {}, data = act.data || {};
-        act.g(act.lol = {pub: pair.pub || data.pub, epub: pair.epub || data.epub, priv: pair.priv || half.priv, epriv: pair.epriv || half.epriv});
+        var p = {pub: get(pair, 'pub') || get(data, 'pub'), epub: get(pair, 'epub') || get(data, 'epub'), priv: get(pair, 'priv') || get(half, 'priv'), epriv: get(pair, 'epriv') || get(half, 'epriv')};
+        var kpub = get(pair, 'kpub') || get(data, 'kpub'), kpriv = get(pair, 'kpriv') || get(half, 'kpriv');
+        if(kpub){ p.kpub = kpub; }
+        if(kpriv){ p.kpriv = kpriv; }
+        act.g(act.lol = p);
       }
       act.g = function(pair){
-        if(!pair || !pair.pub || !pair.epub){ return act.b() }
+        if(!pair || !get(pair, 'pub') || !get(pair, 'epub')){ return act.b() }
         act.pair = pair;
         var user = (root._).user, at = (user._);
         var tmp = at.tag;
@@ -76,10 +82,11 @@
         at.opt = upt;
         // add our credentials in-memory only to our root user instance
         user.is = {pub: pair.pub, epub: pair.epub, alias: alias || pair.pub};
+        if(get(pair, 'kpub')){ user.is.kpub = get(pair, 'kpub'); }
         at.sea = act.pair;
         cat.ing = false;
-        try{if(pass && u == (obj_ify(cat.root.graph['~'+pair.pub].auth)||'')[':']){ opt.shuffle = opt.change = pass; } }catch(e){} // migrate UTF8 & Shuffle!
-        opt.change? act.z() : (cb || noop)(at);
+        try{if(pass && u == get(obj_ify(get(cat.root.graph['~'+pair.pub], 'auth')), ':')){ opt.shuffle = opt.change = pass; } }catch(e){} // migrate UTF8 & Shuffle!
+        get(opt, 'change')? act.z() : (cb || noop)(at);
         if(SEA.window && ((gun.back('user')._).opt||opt).remember){
           // TODO: this needs to be modular.
           try{var sS = {};
@@ -98,31 +105,30 @@
         }
       }
       act.h = function(data){
-        if(!data){ return act.b() }
-        alias = data.alias
-        if(!alias)
-          alias = data.alias = "~" + pair.pub        
-        if(!data.auth){
-          return act.g(pair);
-        }
+        var auth = get(data, 'auth');
+        if(!data || !auth || !pass){ return act.b() }
+        alias = get(data, 'alias') || ("~" + pair.pub);
         pair = null;
-        act.c((act.data = data).auth);
+        act.data = data;
+        act.c(auth);
       }
       act.z = function(){
         // password update so encrypt private key using new pwd + salt
         act.salt = String.random(64); // pseudo-random
-        SEA.work(opt.change, act.salt, act.y);
+        SEA.work(get(opt, 'change'), act.salt, act.y);
       }
       act.y = function(proof){
-        SEA.encrypt({priv: act.pair.priv, epriv: act.pair.epriv}, proof, act.x, {raw:1});
+        var ek = {priv: act.pair.priv, epriv: act.pair.epriv};
+        if(get(act.pair, 'kpriv')){ ek.kpriv = get(act.pair, 'kpriv'); }
+        SEA.encrypt(ek, proof, act.x, {raw:1});
       }
       act.x = function(auth){
         act.w(JSON.stringify({ek: auth, s: act.salt}));
       }
       act.w = function(auth){
-        if(opt.shuffle){ // delete in future!
+        if(get(opt, 'shuffle') && act.data){ // delete in future!
           console.log('migrate core account from UTF8 & shuffle');
-          var tmp = {}; Object.keys(act.data).forEach(function(k){ tmp[k] = act.data[k] });
+          var tmp = Object.create(null); Object.keys(act.data).forEach(function(k){ tmp[k] = act.data[k] });
           delete tmp._;
           tmp.auth = auth;
           root.get('~'+act.pair.pub).put(tmp);
@@ -144,7 +150,7 @@
         act.b(tmp);
       }
       if(pair){
-        if(pair.priv && pair.epriv)
+        if(get(pair, 'priv') && get(pair, 'epriv'))
           act.g(pair);
         else
           root.get('~'+pair.pub).once(act.h);

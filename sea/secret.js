@@ -10,6 +10,9 @@
         if(!SEA.I){ throw 'No secret mix.' }
         pair = await SEA.I(null, {what: key, how: 'secret', why: opt.why});
       }
+      if(SEA.secret.pq && key && 'object' === typeof key && shim.get(key, 'kpub') && false !== shim.get(opt, 'pq')){
+        return await SEA.secret.pq(key, pair, cb, opt);
+      }
       var pub = key.epub || key;
       var epub = pair.epub;
       var epriv = pair.epriv;
@@ -37,6 +40,7 @@
 
     // can this be replaced with settings.jwk?
     var keysToEcdhJwk = (pub, d) => { // d === priv
+      if('string' !== typeof pub){ throw "Invalid public key." }
       //var [ x, y ] = shim.Buffer.from(pub, 'base64').toString('utf8').split(':') // old
       var [ x, y ] = pub.split('.') // new
       var jwk = d ? { d: d } : {}

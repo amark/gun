@@ -30,7 +30,7 @@ Gun.chain.map = function(cb, opt, t){
 		if(u === next){ return }
 		if(data === next){ return chain._.on('in', msg) }
 		if(Gun.is(next)){ return chain._.on('in', next._) }
-		var tmp = {}; Object.keys(msg.put).forEach(function(k){ tmp[k] = msg.put[k] }, tmp); tmp['='] = next; 
+		var tmp = Object.assign(Object.create(null), msg.put); tmp['='] = next; 
 		chain._.on('in', {get: key, put: tmp});
 	});
 	return chain;

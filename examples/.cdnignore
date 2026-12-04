@@ -1,0 +1,28 @@
+# Default GUN CDN ignore rules (.gitignore syntax).
+# Override by placing a `.cdnignore` file in your app (or gun) root folder (an empty file exposes everything in WWW).
+# Admin token requests (Authorization: Bearer / X-Pass) can still inspect ignored files inside the jail.
+
+# Hidden dotfiles & dotfolders (except ACME HTTP-01 challenge tokens)
+.*
+!.well-known/acme-challenge/*
+.well-known/acme-challenge/.*
+
+# Private keys, certs, and keystores
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.crt
+*.der
+*.ppk
+*.kdbx
+id_rsa*
+id_ecdsa*
+id_ed25519*
+
+# Secrets, databases, and logs
+*.log
+pass
+radata
+radata/

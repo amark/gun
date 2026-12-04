@@ -14,6 +14,11 @@
         key = pair.epriv || pair;
       }
       var json = await S.parse(data);
+      if(!json || 'object' !== typeof json){ throw "Could not decrypt" }
+      if(shim.get(json, 'c')){
+        if(SEA.decrypt.pq){ return await SEA.decrypt.pq(json, pair, cb, opt) }
+        throw "Unsupported SEA curve: " + shim.get(json, 'c');
+      }
       var buf, bufiv, bufct; try{
         buf = shim.Buffer.from(json.s, opt.encode || 'base64');
         bufiv = shim.Buffer.from(json.iv, opt.encode || 'base64');
@@ -27,6 +32,7 @@
           opt.encode = 'utf8';
           return await SEA.decrypt(data, pair, cb, opt);
         }
+        throw "Could not decrypt";
       }
       var raw = new shim.TextDecoder('utf8').decode(ct);
       var r = opt.skipParse ? raw : await S.parse(raw);

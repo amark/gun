@@ -1,34 +1,30 @@
 ;(function(){
-	var cluster = require('cluster');
-	if(cluster.isMaster){
-	  return cluster.fork() && cluster.on('exit',function(){ cluster.fork(); require('../lib/crashed') });
+	if(require('cluster').isMaster){
+	  return require('cluster').on('exit', require('./restart')).fork();
 	}
 
-	var fs = require('fs'), env = process.env;
-	var GUN = require('../'); // require('gun');
-	var opt = {
-		port: env.PORT || process.argv[2] || 8765,
-		peers: env.PEERS && env.PEERS.split(',') || []
-	};
-
-	if(fs.existsSync((opt.home = require('os').homedir())+'/cert.pem')){
-		env.HTTPS_KEY = env.HTTPS_KEY || opt.home+'/key.pem';
-		env.HTTPS_CERT = env.HTTPS_CERT || opt.home+'/cert.pem';
-	}
-	if(env.HTTPS_KEY){
-		opt.port = 443;
+	var GUN = require('../'); // require('gun')
+	var fs = require('fs'), env = process.env, opt = {};
+	opt.WWW = env.WWW || env.PUBLIC_DIR || __dirname;
+	if(env.HTTPS_KEY && env.HTTPS_CERT){
 		opt.key = fs.readFileSync(env.HTTPS_KEY);
 		opt.cert = fs.readFileSync(env.HTTPS_CERT);
-		opt.server = require('https').createServer(opt, GUN.serve(__dirname));
+		opt.minVersion = env.TLS_MIN || 'TLSv1.2';
+		var curve = env.TLS_CURVE || 'X25519MLKEM768:X25519:P-256:P-384'; // default post quantum
+		try{ require('tls').createSecureContext({ ecdhCurve: curve }); opt.ecdhCurve = curve }catch(e){}
+		opt.server = require('https').createServer(opt, GUN.serve(opt.WWW));
 		require('http').createServer(function(req, res){
-			res.writeHead(301, {"Location": "https://"+req.headers['host']+req.url });
-			res.end();
-		}).listen(80);
+			res.writeHead(301, {Location:'https://'+req.headers.host+req.url}).end();
+		}).listen(80).on('error',function(){});
+		opt.port = 443;
 	} else {
-		opt.server = require('http').createServer(GUN.serve(__dirname));
+		opt.server = require('http').createServer(GUN.serve(opt.WWW));
 	}
+	var gun = GUN({
+		peers: (env.PEERS||'').split(','),
+		web: opt.server.listen(opt.port = opt.port||env.PORT||process.argv[2]||8765)
+	});
 
-	var gun = GUN({web: opt.server.listen(opt.port), peers: opt.peers});
-	console.log('Relay peer started on port ' + opt.port + ' with /gun');
+	console.log('Relay peer started! Open browser to your URL/IP.\nlocalhost:'+opt.port+'/gun');
 	module.exports = gun;
 }());

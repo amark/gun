@@ -17,6 +17,8 @@
 
     //SEA.pair = async (data, proof, cb) => { try {
     SEA.pair = SEA.pair || (async (cb, opt) => { try {
+      if(cb && 'object' === typeof cb && !opt){ opt = cb; cb = undefined; }
+      opt = opt || {};
 
       var ecdhSubtle = shim.ossl || shim.subtle;
       // First: ECDSA keys for signing/verifying...
@@ -60,6 +62,7 @@
       } dh = dh || {};
 
       var r = { pub: sa.pub, priv: sa.priv, /* pubId, */ epub: dh.epub, epriv: dh.epriv }
+      if(false !== opt.pq && SEA.pair.pq){ await SEA.pair.pq(r) }
       if(cb){ try{ cb(r) }catch(e){console.log(e)} }
       return r;
     } catch(e) {
@@ -69,6 +72,30 @@
       if(cb){ cb() }
       return;
     }});
+    SEA.pair.pq = async function(r){ try{
+      var kp;
+      if(SEA.pq && SEA.pq.keygen && SEA.pq.supported && SEA.pq.supported()){
+        kp = await SEA.pq.keygen();
+      } else if(shim.crypto && 'function' === typeof shim.crypto.encapsulate && 'function' === typeof shim.crypto.generateKeyPairSync){
+        var nkp = shim.crypto.generateKeyPairSync('ml-kem-768');
+        kp = {
+          kpub: nkp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+          kpriv: nkp.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        };
+      } else if(shim.subtle && 'function' === typeof shim.subtle.encapsulateBits){
+        var wkp = await shim.subtle.generateKey({ name: 'ML-KEM-768' }, true, ['encapsulateBits', 'decapsulateBits']);
+        var toB64u = function(ab){
+          var b = new Uint8Array(ab), s = '';
+          for(var i = 0; i < b.length; i++){ s += String.fromCharCode(b[i]); }
+          return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        };
+        kp = {
+          kpub: toB64u(await shim.subtle.exportKey('spki', wkp.publicKey)),
+          kpriv: toB64u(await shim.subtle.exportKey('pkcs8', wkp.privateKey))
+        };
+      }
+      if(kp && kp.kpub && kp.kpriv){ r.kpub = kp.kpub; r.kpriv = kp.kpriv; }
+    }catch(e){} };
 
     module.exports = SEA.pair;
   

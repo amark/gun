@@ -1,10 +1,10 @@
 ;(function(){
 
-    var User = require('./user'), SEA = User.SEA, Gun = User.GUN, noop = function(){};
+    var User = require('./user'), SEA = User.SEA, Gun = User.GUN, get = require('./shim').get, noop = function(){};
 
     // Well first we have to actually create a user. That is what this function does.
     User.prototype.create = function(...args){
-      var pair = typeof args[0] === 'object' && (args[0].pub || args[0].epub) ? args[0] : typeof args[1] === 'object' && (args[1].pub || args[1].epub) ? args[1] : null;
+      var pair = args[0] && typeof args[0] === 'object' && (args[0].pub || args[0].epub) ? args[0] : args[1] && typeof args[1] === 'object' && (args[1].pub || args[1].epub) ? args[1] : null;
       var alias = pair && (pair.pub || pair.epub) ? pair.pub : typeof args[0] === 'string' ? args[0] : null;
       var pass = pair && (pair.pub || pair.epub) ? pair : alias && typeof args[1] === 'string' ? args[1] : null;
       var cb = args.filter(arg => typeof arg === 'function')[0] || null; // cb now can stand anywhere, after alias/pass or pair
@@ -61,8 +61,12 @@
         act.e();
       }
       act.e = function(){
-        act.data.epub = act.pair.epub; 
-        SEA.encrypt({priv: act.pair.priv, epriv: act.pair.epriv}, act.proof, act.f, {raw:1}); // to keep the private key safe, we AES encrypt it with the proof of work!
+        act.data.epub = act.pair.epub;
+        var kpub = get(act.pair, 'kpub'), kpriv = get(act.pair, 'kpriv');
+        if(kpub){ act.data.kpub = kpub; }
+        var ek = {priv: act.pair.priv, epriv: act.pair.epriv};
+        if(kpriv){ ek.kpriv = kpriv; }
+        SEA.encrypt(ek, act.proof, act.f, {raw:1}); // to keep the private key safe, we AES encrypt it with the proof of work!
       }
       act.f = function(auth){
         act.data.auth = JSON.stringify({ek: auth, s: act.salt}); 

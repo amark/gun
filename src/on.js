@@ -108,7 +108,7 @@ Gun.chain.off = function(){
 		delete cat.any;
 		cat.any = {};
 	}
-	if(tmp = cat.ask){
+	if((tmp = cat.ask) && 'function' != typeof tmp){
 		delete tmp[at.get];
 	}
 	if(tmp = cat.put){

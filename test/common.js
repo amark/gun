@@ -87,7 +87,7 @@ describe('Gun', function(){
 					})
 				});
 				function next(){
-					JSON.parseAsync('{"webRTCsdp":"v=0\r\no=-"}', function(err,data){
+					JSON.parseAsync('{"webRTCsdp":"v=0\\r\\no=-"}', function(err,data){
 						var o = {webRTCsdp: 'v=0\r\no=-'};
 						expect(data).to.be.eql(o);
 						JSON.stringifyAsync(o, function(err,t){

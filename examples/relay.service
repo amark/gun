@@ -1,19 +1,20 @@
 [Unit]
 Description=GUN relay
 Documentation=https://gun.eco
-After=network.target
+After=network-online.target network.target
+Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Install]
 WantedBy=multi-user.target
 
 [Service]
-Environment=PATH=/usr/bin:/usr/local/bin
-LimitNOFILE=infinity
-LimitNPROC=infinity
-LimitCORE=infinity
+LimitCORE=0
+LimitNOFILE=1048576
 StartLimitBurst=999999
-StartLimitIntervalSec=999999
+StartLimitInterval=0
+OOMScoreAdjust=-500
 Restart=always
-ExecStart=node examples/http.js 80
-# Environment=NODE_ENV=production
-WorkingDirectory=
+Environment=PORT=80
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

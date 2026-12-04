@@ -13,6 +13,7 @@
 <script src="../jquery.js"></script>
 <script src="../../../gun/gun.js"></script>
 <script src="../../../gun/sea.js"></script>
+<script src="../../../gun/lib/pq.js"></script>
 <script src="../../../gun/lib/webrtc.js"></script>
 
 <script>;(async function(){
@@ -49,6 +50,7 @@ setInterval(async tmp => {
 
 gun.get('test').get('video').on(async data => {
   if(pass.value){ data = await SEA.decrypt(data, pass.value) }
+  if(!data || 'd' != data[0]){ return }
   img.src = data; // Beware: Some browsers memory leak fast src updates.
 });
 

@@ -10,7 +10,7 @@ Gun.chain.get = function(key, cb, as){
 			return gun;
 		}
 		var back = this, cat = back._;
-		var next = cat.next || empty;
+		var next = cat.next || no;
 		if(!(gun = next[key])){
 			gun = key && cache(key, back);
 		}
@@ -39,7 +39,7 @@ Gun.chain.get = function(key, cb, as){
 				if((tmp = root.stun) && tmp.on){
 					cat.$.back(function(a){ // our chain stunned?
 						tmp.on(''+a.id, test = {});
-						if((test.run || 0) < any.id){ return test } // if there is an earlier stun on gapless parents/self.
+						if(test.run && test.run < any.id){ return test } // if there is an earlier stun on gapless parents/self.
 					});
 					!test.run && tmp.on(''+at.id, test = {}); // this node stunned?
 					!test.run && sat && tmp.on(''+sat.id, test = {}); // linked node stunned?
@@ -51,7 +51,7 @@ Gun.chain.get = function(key, cb, as){
 						if(test.stun && !test.stun.end){
 							//if(odd && u === data){ return }
 							//if(u === msg.put){ return } // "not found" acks will be found if there is stun, so ignore these.
-							(test.stun.add || (test.stun.add = {}))[id] = function(){ any(msg,eve,1) } // add ourself to the stun callback list that is called at end of the write.
+							(test.stun.add || (test.stun.add = {}))[id + at.id] = function(){ any(msg,eve,1) } // add ourself to the stun callback list that is called at end of the write.
 							return;
 						}
 					}
@@ -62,7 +62,7 @@ Gun.chain.get = function(key, cb, as){
 					return;
 				}*/
 				if((tmp = root.hatch) && !tmp.end && u === opt.hatch && !f){ // quick hack! // What's going on here? Because data is streamed, we get things one by one, but a lot of developers would rather get a callback after each batch instead, so this does that by creating a wait list per chain id that is then called at the end of the batch by the hatch code in the root put listener.
-					if(wait[at.$._.id]){ return } wait[at.$._.id] = 1;
+					if(wait[at.$._.id] === tmp){ return } wait[at.$._.id] = tmp;
 					tmp.push(function(){any(msg,eve,1)});
 					return;
 				}; wait = {}; // end quick hack.
@@ -71,7 +71,7 @@ Gun.chain.get = function(key, cb, as){
 			if(root.pass){ if(root.pass[id+at.id]){ return } root.pass[id+at.id] = 1 }
 			if(opt.on){ opt.ok.call(at.$, data, at.get, msg, eve || any); return } // TODO: Also consider breaking `this` since a lot of people do `=>` these days and `.call(` has slower performance.
 			if(opt.v2020){ opt.ok(msg, eve || any); return }
-			Object.keys(msg).forEach(function(k){ tmp[k] = msg[k] }, tmp = {}); msg = tmp; msg.put = data; // 2019 COMPATIBILITY! TODO: GET RID OF THIS!
+			msg = Object.assign(Object.create(null), msg); msg.put = data; // 2019 COMPATIBILITY! TODO: GET RID OF THIS!
 			opt.ok.call(opt.as, msg, eve || any); // is this the right
 		};
 		any.at = cat;
@@ -107,7 +107,7 @@ Gun.chain.get = function(key, cb, as){
 }
 function cache(key, back){
 	var cat = back._, next = cat.next, gun = back.chain(), at = gun._;
-	if(!next){ next = cat.next = {} }
+	if(!next){ next = cat.next = Object.create(null) }
 	next[at.get = key] = at;
 	if(back === cat.root.$){
 		at.soul = key;
@@ -149,11 +149,10 @@ function rid(at){
 	//if(!map || !(tmp = map[at]) || !(tmp = tmp.at)){ return }
 	if(tmp = (seen = this.seen || (this.seen = {}))[at]){ return true }
 	seen[at] = true;
-	return;
 	//tmp.echo[cat.id] = {}; // TODO: Warning: This unsubscribes ALL of this chain's listeners from this link, not just the one callback event.
 	//obj.del(map, at); // TODO: Warning: This unsubscribes ALL of this chain's listeners from this link, not just the one callback event.
 	return;
 }
-var empty = {}, valid = Gun.valid, u;
+var no = Object.create(null), valid = Gun.valid, u;
 	
 }());

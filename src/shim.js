@@ -8,21 +8,20 @@ String.random = function(l, c){
 	while(l-- > 0){ s += c.charAt(Math.floor(Math.random() * c.length)) }
 	return s;
 }
+var has = Object.prototype.hasOwnProperty;
 String.match = function(t, o){ var tmp, u;
 	if('string' !== typeof t){ return false }
-	if('string' == typeof o){ o = {'=': o} }
-	o = o || {};
-	tmp = (o['='] || o['*'] || o['>'] || o['<']);
-	if(t === tmp){ return true }
-	if(u !== o['=']){ return false }
-	tmp = (o['*'] || o['>']);
-	if(t.slice(0, (tmp||'').length) === tmp){ return true }
-	if(u !== o['*']){ return false }
-	if(u !== o['>'] && u !== o['<']){
-		return (t >= o['>'] && t <= o['<'])? true : false;
+	if('string' == typeof o){ return t === o }
+	if(!o || 'object' !== typeof o){ return false }
+	if(u !== (tmp = o['=']) && has.call(o, '=')){ return t === tmp }
+	if(u !== (tmp = o['*']) && has.call(o, '*')){ return 'string' === typeof tmp && t.slice(0, tmp.length) === tmp }
+	var gt = (u !== (tmp = o['>']) && has.call(o, '>')) ? tmp : u;
+	var lt = (u !== (tmp = o['<']) && has.call(o, '<')) ? tmp : u;
+	if(u !== gt && u !== lt){
+		return (t >= gt && t <= lt)? true : false;
 	}
-	if(u !== o['>'] && t >= o['>']){ return true }
-	if(u !== o['<'] && t <= o['<']){ return true }
+	if(u !== gt){ return t >= gt }
+	if(u !== lt){ return t <= lt }
 	return false;
 }
 String.hash = function(s, c){ // via SO
@@ -36,17 +35,15 @@ String.hash = function(s, c){ // via SO
 	    }
 	    return c;
 	  }
-var has = Object.prototype.hasOwnProperty;
-Object.plain = function(o){ return o? (o instanceof Object && o.constructor === Object) || Object.prototype.toString.call(o).match(/^\[object (\w+)\]$/)[1] === 'Object' : false }
+Object.plain = function(o){ return o? ('object' == typeof o && Object.prototype.toString.call(o) === '[object Object]') : false }
 Object.empty = function(o, n){
 	for(var k in o){ if(has.call(o, k) && (!n || -1==n.indexOf(k))){ return false } }
 	return true;
 }
-Object.keys = Object.keys || function(o){
-	var l = [];
-	for(var k in o){ if(has.call(o, k)){ l.push(k) } }
-	return l;
-}
+Object.keys||(Object.keys = function(o){ var l = []; for(var k in o){ if(has.call(o, k)){ l.push(k) } } return l });
+Object.create||(Object.create = function(){return {}});
+Object.assign||(Object.assign = function(t){ for(var i = 1, o, k; i < arguments.length; i++){ if(o = arguments[i]){ for(k in o){ if(has.call(o, k)){ t[k] = o[k] } } } } return t });
+Object.has = function(o, k){ return o && has.call(o, k) };
 ;(function(){
 	var u, sT = setTimeout, l = 0, c = 0
 	, sI = (typeof setImmediate !== ''+u && setImmediate) || (function(c,f){

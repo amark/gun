@@ -10,7 +10,7 @@
       if (enc === 'hex') {
         const buf = new Uint8Array(this)
         return [ ...Array(((end && (end + 1)) || length) - start).keys()]
-        .map((i) => buf[ i + start ].toString(16).padStart(2, '0')).join('')
+        .map((i) => ('0' + buf[ i + start ].toString(16)).slice(-2)).join('')
       }
       if (enc === 'utf8') {
         return Array.from(

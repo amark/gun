@@ -2,11 +2,6 @@
 
 require('./shim');
 
-var noop = function(){}
-var parse = JSON.parseAsync || function(t,cb,r){ var u, d = +new Date; try{ cb(u, JSON.parse(t,r), json.sucks(+new Date - d)) }catch(e){ cb(e) } }
-var json = JSON.stringifyAsync || function(v,cb,r,s){ var u, d = +new Date; try{ cb(u, JSON.stringify(v,r,s), json.sucks(+new Date - d)) }catch(e){ cb(e) } }
-json.sucks = function(d){ if(d > 99){ console.log("Warning: JSON blocking CPU detected. Add `gun/lib/yson.js` to fix."); json.sucks = noop } }
-
 function Mesh(root){
 	var mesh = function(){};
 	var opt = root.opt || {};
@@ -16,6 +11,7 @@ function Mesh(root){
 	opt.pack = opt.pack || (opt.max * 0.01 * 0.01);
 	opt.puff = opt.puff || 9; // IDEA: do a start/end benchmark, divide ops/result.
 	var puff = setTimeout.turn || setTimeout;
+	var parse = opt.parseAsync || JSON.parseAsync || function(t,cb,r){ var u, d = +new Date; try{ cb(u, JSON.parse(t,r), json.sucks(+new Date - d)) }catch(e){ cb(e) } }, json = opt.stringifyAsync || JSON.stringifyAsync || function(v,cb,r,s){ var u, d = +new Date; try{ cb(u, JSON.stringify(v,r,s), json.sucks(+new Date - d)) }catch(e){ cb(e) } }; json.sucks = function(d){ if(d > 99){ console.log("Warning: JSON blocking CPU detected. Add `gun/lib/yson.js` to fix."); json.sucks = noop } };
 
 	var dup = root.dup, dup_check = dup.check, dup_track = dup.track;
 
@@ -67,19 +63,20 @@ function Mesh(root){
 		if(msg.DBG){ msg.DBG = DBG = {DBG: msg.DBG} }
 		DBG && (DBG.h = S);
 		DBG && (DBG.hp = +new Date);
-		if(!(id = msg['#'])){ id = msg['#'] = String.random(9) }
+		if('string' != typeof (id = msg['#']) || !id || !has.call(msg, '#')){ id = msg['#'] = String.random(9) }
+		if(u !== msg['@'] && 'string' != typeof msg['@'] && has.call(msg, '@')){ delete msg['@'] }
 		if(tmp = dup_check(id)){ return }
 		// DAM logic:
 		if(!(hash = msg['##']) && false && u !== msg.put){ /*hash = msg['##'] = Type.obj.hash(msg.put)*/ } // disable hashing for now // TODO: impose warning/penalty instead (?)
 		if(hash && (tmp = msg['@'] || (msg.get && id)) && dup.check(ash = tmp+hash)){ return } // Imagine A <-> B <=> (C & D), C & D reply with same ACK but have different IDs, B can use hash to dedup. Or if a GET has a hash already, we shouldn't ACK if same.
 		(msg._ = function(){}).via = mesh.leap = peer;
-		if((tmp = msg['><']) && 'string' == typeof tmp){ tmp.slice(0,99).split(',').forEach(function(k){ this[k] = 1 }, (msg._).yo = {}) } // Peers already sent to, do not resend.
+		if('string' == typeof (tmp = msg['><']) && tmp && has.call(msg, '><')){ tmp.slice(0,99).split(',').forEach(function(k){ this[k] = 1 }, (msg._).yo = Object.create(null)) } // Peers already sent to, do not resend.
 		// DAM ^
-		if(tmp = msg.dam){
-			if(tmp = mesh.hear[tmp]){
+		if((tmp = msg.dam) && has.call(msg, 'dam')){
+			(dup_track(id)||{}).via = peer;
+			if('string' == typeof tmp && 'function' == typeof (tmp = mesh.hear[tmp]) && has.call(mesh.hear, msg.dam)){
 				tmp(msg, peer, root);
 			}
-			dup_track(id);
 			return;
 		}
 		if(tmp = msg.ok){ msg._.near = tmp['/'] }
@@ -93,6 +90,7 @@ function Mesh(root){
 			if(msg.get){ d.it = msg }
 		}
 		root.on('in', mesh.last = msg);
+		mesh.fix && mesh.fix.hear && mesh.fix.hear(msg, peer);
 		DBG && (DBG.hd = +new Date);
 		console.STAT && console.STAT(S, +new Date - S, msg.get? 'msg get' : msg.put? 'msg put' : 'msg');
 		dup_track(id); // in case 'in' does not call track.
@@ -119,8 +117,8 @@ function Mesh(root){
 			}, sort);
 		}
 		function sort(k, v){ var tmp;
-			if(!(v instanceof Object)){ return v }
-			Object.keys(v).sort().forEach(sorta, {to: tmp = {}, on: v});
+			if(!v || 'object' != typeof v || Array.isArray(v)){ return v }
+			Object.keys(v).sort().forEach(sorta, {to: tmp = Object.create(null), on: v});
 			return tmp;
 		} function sorta(k){ this.to[k] = this.on[k] }
 
@@ -132,7 +130,7 @@ function Mesh(root){
 			var meta = msg._||(msg._=function(){});
 			var DBG = msg.DBG, S = +new Date; meta.y = meta.y || S; if(!peer){ DBG && (DBG.y = S) }
 			if(!(id = msg['#'])){ id = msg['#'] = String.random(9) }
-			!loop && dup_track(id);//.it = it(msg); // track for 9 seconds, default. Earth<->Mars would need more! // always track, maybe move this to the 'after' logic if we split function.
+			if(!loop){ var dt = dup_track(id); if(!meta.via && dt && mesh.fix && mesh.fix.say){ mesh.fix.say(id, msg, dt, ack) } }
 			//if(msg.put && (msg.err || (dup.s[id]||'').err)){ return false } // TODO: in theory we should not be able to stun a message, but for now going to check if it can help network performance preventing invalid data to relay.
 			if(!(hash = msg['##']) && u !== msg.put && !meta.via && ack){ mesh.hash(msg, peer); return } // TODO: Should broadcasts be hashed?
 			if(!peer && ack){ peer = ((tmp = dup.s[ack]) && (tmp.via || ((tmp = tmp.it) && (tmp = tmp._) && tmp.via))) || ((tmp = mesh.last) && ack === tmp['#'] && mesh.leap) } // warning! mesh.leap could be buggy! mesh last check reduces this. // TODO: CLEAN UP THIS LINE NOW? `.it` should be reliable.
@@ -217,13 +215,11 @@ function Mesh(root){
 			}
 			if(msg.put && (tmp = msg.ok)){ msg.ok = {'@':(tmp['@']||1)-1, '/': (tmp['/']==msg._.near)? mesh.near : tmp['/']}; }
 			if(put = meta.$put){
-				tmp = {}; Object.keys(msg).forEach(function(k){ tmp[k] = msg[k] });
-				tmp.put = ':])([:';
+				tmp = Object.create(null); Object.keys(msg).forEach(function(k){ if('put' !== k){ tmp[k] = msg[k] } });
 				json(tmp, function(err, raw){
 					if(err){ return } // TODO: Handle!!
 					var S = +new Date;
-					tmp = raw.indexOf('"put":":])([:"');
-					res(u, raw = raw.slice(0, tmp+6) + put + raw.slice(tmp + 14));
+					res(u, raw = ('{}' === raw)? ('{"put":' + put + '}') : (raw.slice(0, -1) + ',"put":' + put + '}'));
 					console.STAT && console.STAT(S, +new Date - S, 'say slice');
 				});
 				return;
@@ -266,6 +262,7 @@ function Mesh(root){
 	mesh.hi = function(peer){
 		var wire = peer.wire, tmp;
 		if(!wire){ mesh.wire((peer.length && {url: peer, id: peer}) || peer); return }
+		if(peer.url && mesh.fix && mesh.fix.up){ mesh.fix.up() }
 		if(peer.id){
 			opt.peers[peer.url || peer.id] = peer;
 		} else {
@@ -319,7 +316,7 @@ function Mesh(root){
 		peer = opt.peers[peer.id || peer] || peer;
 		this.to.next(peer);
 		peer.bye? peer.bye() : (tmp = peer.wire) && tmp.close && tmp.close();
-		delete opt.peers[peer.id];
+		if(!peer.url){ delete opt.peers[peer.id]; }
 		peer.wire = null;
 	});
 
@@ -331,22 +328,21 @@ function Mesh(root){
 	});
 	root.on('hi', function(peer, tmp){ this.to.next(peer);
 		if(tmp = console.STAT){ tmp.peers = mesh.near }
+		mesh.fix && mesh.fix.sync && mesh.fix.sync(peer);
 		if(opt.super){ return } // temporary (?) until we have better fix/solution?
 		var souls = Object.keys(root.next||''); // TODO: .keys( is slow
 		if(souls.length > 9999 && !console.SUBS){ console.log(console.SUBS = "Warning: You have more than 10K live GETs, which might use more bandwidth than your screen can show - consider `.off()`.") }
 		setTimeout.each(souls, function(soul){ var node = root.next[soul];
 			if(opt.super || (node.ask||'')['']){ mesh.say({get: {'#': soul}}, peer); return }
 			setTimeout.each(Object.keys(node.ask||''), function(key){ if(!key){ return }
-				// is the lack of ## a !onion hint?
-				mesh.say({'##': String.hash((root.graph[soul]||'')[key]), get: {'#': soul, '.': key}}, peer);
-				// TODO: Switch this so Book could route?
+				mesh.say({get: {'#': soul, '.': key}}, peer);
 			})
 		});
 	});
 
 	return mesh;
 }
-	  var empty = {}, ok = true, u;
+	  var has = Object.prototype.hasOwnProperty, noop = function(){}, empty = {}, ok = true, u;
 
 	  try{ module.exports = Mesh }catch(e){}
 
