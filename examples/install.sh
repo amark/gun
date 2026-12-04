@@ -44,7 +44,7 @@ pkg install -y git nodejs npm -y
 
 # gun!
 echo "installing/updating gun"
-[ -d .git ] && git status || git clone https://github.com/amark/gun . || { git clone https://github.com/amark/gun && cd gun; }
+git status || git clone https://github.com/amark/gun . || { git clone https://github.com/amark/gun && cd gun; }
 git checkout .
 git checkout master
 git checkout "$VERSION"

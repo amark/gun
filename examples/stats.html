@@ -40,6 +40,12 @@
 	<div class="chart"><span class="label"></span><canvas class="tall row"></canvas></div>
 </div>
 
+<div id="https-box" class="center none">
+	<button id="https" type="button">click here to try generating https certs</button>
+	<input id="email" placeholder="email"/>
+	<p id="https-ip" class="none"></p>
+</div>
+
 
 <script src="./jquery.js"></script>
 <script src="./smoothie.js" charset="utf-8"></script>
@@ -113,13 +119,15 @@
 		return chart;
   }
   ;(function(){
-  if('https' != (''+location).slice(0,5) && "localhost" != location.hostname){
-    $('body').append("<button id='https'>click here to try generating https certs</button>");
-    if(/^(?!0)(?!.*\.$)((1?\d?\d|25[0-5]|2[0-4]\d)(\.|$)){4}$/.test(location.hostname)){
-      $('#https').text("Link this IP address to a Domain by adding an `A Record` to your DNS settings that point to `"+ location.hostname +"` (we recommend the `name/host` be any subdomain you want, like `relay`, but if you want the root domain itself to directly point here use `*`). Then come back here on the domain & click this button to generate HTTPS certificates.");
+  var host = location.hostname || '';
+  var local = !host || 'localhost' === host || /^127\./.test(host) || '::1' === host || '[::1]' === host || /\.local$/i.test(host);
+  if('http:' === location.protocol && !local){
+    $('#https-box').removeClass('none');
+    if(/^(?!0)(?!.*\.$)((1?\d?\d|25[0-5]|2[0-4]\d)(\.|$)){4}$/.test(host) || 0 <= host.indexOf(':')){
+      $('#https, #email').addClass('none');
+      $('#https-ip').removeClass('none').text("Link this IP address to a Domain by adding an `A Record` to your DNS settings that point to `"+ host +"` (we recommend it be any subdomain you want like `relay`, but if you want the root domain itself to directly point here use `*`). Then come back here on the domain & click this button to generate HTTPS certificates.");
       return;
     }
-    $('body').append("<input id='email' placeholder='email'/>");
     $('#https').on('click', function(){
       $(this).text("look at console.log for errors, if none, try https");
       var gun = GUN(location.origin + '/gun');

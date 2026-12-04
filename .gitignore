@@ -25,3 +25,4 @@ isolate*.log
 /temp/
 .migrate
 .migrate.*
+*.bak-*
