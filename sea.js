@@ -223,12 +223,22 @@
     };
     s.ecdh = {name: 'ECDH', namedCurve: 'P-256'};
 
+    // Self-describing keys: legacy P-256 is bare "x.y", others are "crv.x.y" & sigs "alg.sig".
+    // Only standard curves native to both browser WebCrypto & NodeJS. Add new ones here.
+    s.ec = {'P-384': {crv: 'P-384', alg: 'ES384', hash: 'SHA-384', bits: 384}, 'P-521': {crv: 'P-521', alg: 'ES512', hash: 'SHA-512', bits: 528}};
+    s.curve = 'P-384'; // default for new pairs, 'P-256' for legacy.
+    s.ecc = function(pub){ // parse self-described key, legacy P-256 has no tag.
+      if('string' != typeof pub){ return }
+      pub = pub.split('.');
+      if(2 === pub.length){ return {crv: 'P-256', x: pub[0], y: pub[1]} }
+      var c = (3 === pub.length) && shim.has.call(s.ec, pub[0]) && s.ec[pub[0]];
+      if(c){ return Object.assign({x: pub[1], y: pub[2]}, c) }
+    }
+
     // This creates Web Cryptography API compliant JWK for sign/verify purposes
     s.jwk = function(pub, d){  // d === priv
-      if('string' != typeof pub){ return {} }
-      pub = pub.split('.');
-      var x = pub[0], y = pub[1];
-      var jwk = {kty: "EC", crv: "P-256", x: x, y: y, ext: true};
+      if(!(pub = s.ecc(pub))){ return {} }
+      var jwk = {kty: "EC", crv: pub.crv, x: pub.x, y: pub.y, ext: true};
       jwk.key_ops = d ? ['sign'] : ['verify'];
       if(d){ jwk.d = d }
       return jwk;
@@ -341,8 +351,10 @@
       opt = opt || {};
 
       var ecdhSubtle = shim.ossl || shim.subtle;
+      var crv = opt.curve || S.curve, tag = ('P-256' === crv)? '' : shim.has.call(S.ec, crv) && crv+'.';
+      if('string' != typeof tag){ throw "Unsupported SEA curve: " + crv }
       // First: ECDSA keys for signing/verifying...
-      var sa = await shim.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, true, [ 'sign', 'verify' ])
+      var sa = await shim.subtle.generateKey({name: 'ECDSA', namedCurve: crv}, true, [ 'sign', 'verify' ])
       .then(async (keys) => {
         // privateKey scope doesn't leak out from here!
         //const { d: priv } = await shim.subtle.exportKey('jwk', keys.privateKey)
@@ -350,7 +362,7 @@
         key.priv = (await shim.subtle.exportKey('jwk', keys.privateKey)).d;
         var pub = await shim.subtle.exportKey('jwk', keys.publicKey);
         //const pub = Buff.from([ x, y ].join(':')).toString('base64') // old
-        key.pub = pub.x+'.'+pub.y; // new
+        key.pub = tag+pub.x+'.'+pub.y; // new
         // x and y are already base64
         // pub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
         // but split on a non-base64 letter.
@@ -362,14 +374,14 @@
       // Next: ECDH keys for encryption/decryption...
 
       try{
-      var dh = await ecdhSubtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, true, ['deriveKey'])
+      var dh = await ecdhSubtle.generateKey({name: 'ECDH', namedCurve: crv}, true, ['deriveKey'])
       .then(async (keys) => {
         // privateKey scope doesn't leak out from here!
         var key = {};
         key.epriv = (await ecdhSubtle.exportKey('jwk', keys.privateKey)).d;
         var pub = await ecdhSubtle.exportKey('jwk', keys.publicKey);
         //const epub = Buff.from([ ex, ey ].join(':')).toString('base64') // old
-        key.epub = pub.x+'.'+pub.y; // new
+        key.epub = tag+pub.x+'.'+pub.y; // new
         // ex and ey are already base64
         // epub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
         // but split on a non-base64 letter.
@@ -447,11 +459,12 @@
         return r;
       }
       var pub = get(pair, 'pub');
-      var jwk = S.jwk(pub, priv);
-      var hash = await sha(json);
-      var sig = await (shim.ossl || shim.subtle).importKey('jwk', jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign'])
-      .then((key) => (shim.ossl || shim.subtle).sign({name: 'ECDSA', hash: {name: 'SHA-256'}}, key, new Uint8Array(hash))) // privateKey scope doesn't leak out from here!
-      var r = {m: json, s: shim.Buffer.from(sig, 'binary').toString(opt.encode || 'base64')}
+      var jwk = S.jwk(pub, priv), c = S.ecc(pub) || {};
+      if(!c.alg){ var hash = await sha(json) } // legacy P-256 signs SHA-256 hash, others sign message with their own hash.
+      else { hash = new shim.TextEncoder().encode(('string' == typeof json)? json : await shim.stringify(json)) }
+      var sig = await (shim.ossl || shim.subtle).importKey('jwk', jwk, {name: 'ECDSA', namedCurve: c.crv}, false, ['sign'])
+      .then((key) => (shim.ossl || shim.subtle).sign({name: 'ECDSA', hash: {name: c.hash || 'SHA-256'}}, key, new Uint8Array(hash))) // privateKey scope doesn't leak out from here!
+      var r = {m: json, s: (c.alg? c.alg+'.' : '') + shim.Buffer.from(sig, 'binary').toString(opt.encode || 'base64')}
       if(!opt.raw){ r = 'SEA' + await shim.stringify(r) }
 
       if(cb){ try{ cb(r) }catch(e){console.log(e)} }
@@ -497,16 +510,19 @@
         if(cb){ try{ cb() }catch(e){console.log(e)} }
         return;
       }
-      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub) : await (shim.ossl || shim.subtle).importKey('jwk', S.jwk(pub), {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);
+      var c = S.ecc(pub);
+      if(!c){ throw "Unsupported SEA curve or invalid public key." }
+      if(c.alg && c.alg+'.' !== json.s.slice(0, c.alg.length+1)){ throw "Signature algorithm does not match key." }
+      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub) : await (shim.ossl || shim.subtle).importKey('jwk', S.jwk(pub), {name: 'ECDSA', namedCurve: c.crv}, false, ['verify']);
       if(!key){ throw "Invalid public key." }
       var buf, sig, check, tmp; try{
-        var hash = await sha(json.m);
-        buf = shim.Buffer.from(json.s, opt.encode || 'base64'); // NEW DEFAULT!
+        var hash = c.alg? new shim.TextEncoder().encode(('string' == typeof json.m)? json.m : await shim.stringify(json.m)) : await sha(json.m);
+        buf = shim.Buffer.from(c.alg? json.s.slice(c.alg.length+1) : json.s, opt.encode || 'base64'); // NEW DEFAULT!
         sig = new Uint8Array(buf);
-        check = await (shim.ossl || shim.subtle).verify({name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
+        check = await (shim.ossl || shim.subtle).verify({name: 'ECDSA', hash: {name: c.hash || 'SHA-256'}}, key, sig, new Uint8Array(hash));
         if(!check){ throw "Signature did not match." }
       }catch(e){
-        if(SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
+        if(!c.alg && SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
           return await SEA.opt.fall_verify(data, pair, cb, opt);
         }
       }
@@ -533,7 +549,7 @@
       var jwk = S.jwk(pair);
       if (!jwk.x || !jwk.y) return;
       if (knownKeys.size >= 64) knownKeys.clear();
-      var p = Promise.resolve().then(() => (shim.ossl || shim.subtle).importKey("jwk", jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ["verify"]));
+      var p = Promise.resolve().then(() => (shim.ossl || shim.subtle).importKey("jwk", jwk, {name: 'ECDSA', namedCurve: jwk.crv}, false, ["verify"]));
       knownKeys.set(pair, p);
       p.catch(() => { if (knownKeys.get(pair) === p) knownKeys.delete(pair); });
       return p;
@@ -700,12 +716,16 @@
       var epub = pair.epub;
       var epriv = pair.epriv;
       var ecdhSubtle = shim.ossl || shim.subtle;
+      var c = S.ecc(pub), mc = S.ecc(epub);
+      if(!c || !mc){ throw "Unsupported SEA curve or invalid public key." }
+      if(c.crv !== mc.crv){ throw "Mixed curve secret: " + c.crv + " can not mix with " + mc.crv + "." }
       var pubKeyData = keysToEcdhJwk(pub);
-      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },{name: 'ECDH', namedCurve: 'P-256'}); // Thanks to @sirpy !
+      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },{name: 'ECDH', namedCurve: c.crv}); // Thanks to @sirpy !
       var privKeyData = keysToEcdhJwk(epub, epriv);
       var derived = await ecdhSubtle.importKey(...privKeyData, false, ['deriveBits']).then(async (privKey) => {
         // privateKey scope doesn't leak out from here!
-        var derivedBits = await ecdhSubtle.deriveBits(props, privKey, 256);
+        var derivedBits = await ecdhSubtle.deriveBits(props, privKey, c.bits || 256);
+        if(c.bits){ derivedBits = await ecdhSubtle.digest({name: 'SHA-256'}, derivedBits) } // non-legacy curves hash full secret to 256 bits.
         var rawBits = new Uint8Array(derivedBits);
         var derivedKey = await ecdhSubtle.importKey('raw', rawBits,{ name: 'AES-GCM', length: 256 }, true, [ 'encrypt', 'decrypt' ]);
         return ecdhSubtle.exportKey('jwk', derivedKey).then(({ k }) => k);
@@ -723,17 +743,18 @@
 
     // can this be replaced with settings.jwk?
     var keysToEcdhJwk = (pub, d) => { // d === priv
-      if('string' !== typeof pub){ throw "Invalid public key." }
+      var c = S.ecc(pub);
+      if(!c){ throw "Invalid public key." }
       //var [ x, y ] = shim.Buffer.from(pub, 'base64').toString('utf8').split(':') // old
-      var [ x, y ] = pub.split('.') // new
+      var x = c.x, y = c.y // new
       var jwk = d ? { d: d } : {}
       return [  // Use with spread returned value...
         'jwk',
         Object.assign(
           jwk,
-          { x: x, y: y, kty: 'EC', crv: 'P-256', ext: true }
+          { x: x, y: y, kty: 'EC', crv: c.crv, ext: true }
         ), // ??? refactor
-        {name: 'ECDH', namedCurve: 'P-256'}
+        {name: 'ECDH', namedCurve: c.crv}
       ]
     }
 
@@ -842,7 +863,7 @@
       try {
         // base64('base64(x):base64(y)') => shim.Buffer(xy)
         const pb = shim.Buffer.concat(
-          pub.replace(/-/g, '+').replace(/_/g, '/').split('.')
+          pub.replace(/-/g, '+').replace(/_/g, '/').split('.').slice(-2)
           .map((t) => shim.Buffer.from(t, 'base64'))
         )
         // id is PGPv4 compliant raw key
@@ -1666,10 +1687,12 @@
       if('string' !== typeof s || !s){ return }
       s = s.split('~');
       if(!s || !(s = s[1])){ return }
-      s = s.split(pubcut).slice(0,2);
-      if(!s || 2 != s.length){ return }
+      s = s.split(pubcut);
+      var n = has.call(SEA.opt.ec, s[0])? 3 : 2; // self-described "crv.x.y" or legacy "x.y"
+      s = s.slice(0,n);
+      if(!s || 2 > s.length){ return }
       if('@' === (s[0]||'')[0]){ return }
-      s = s.slice(0,2).join('.');
+      s = s.join('.');
       return s;
     }
     SEA.opt.stringy = function(t){
