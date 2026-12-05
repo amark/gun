@@ -10,12 +10,22 @@
     };
     s.ecdh = {name: 'ECDH', namedCurve: 'P-256'};
 
+    // Self-describing keys: legacy P-256 is bare "x.y", others are "crv.x.y" & sigs "alg.sig".
+    // Only standard curves native to both browser WebCrypto & NodeJS. Add new ones here.
+    s.ec = {'P-384': {crv: 'P-384', alg: 'ES384', hash: 'SHA-384', bits: 384}, 'P-521': {crv: 'P-521', alg: 'ES512', hash: 'SHA-512', bits: 528}};
+    s.curve = 'P-384'; // default for new pairs, 'P-256' for legacy.
+    s.ecc = function(pub){ // parse self-described key, legacy P-256 has no tag.
+      if('string' != typeof pub){ return }
+      pub = pub.split('.');
+      if(2 === pub.length){ return {crv: 'P-256', x: pub[0], y: pub[1]} }
+      var c = (3 === pub.length) && shim.has.call(s.ec, pub[0]) && s.ec[pub[0]];
+      if(c){ return Object.assign({x: pub[1], y: pub[2]}, c) }
+    }
+
     // This creates Web Cryptography API compliant JWK for sign/verify purposes
     s.jwk = function(pub, d){  // d === priv
-      if('string' != typeof pub){ return {} }
-      pub = pub.split('.');
-      var x = pub[0], y = pub[1];
-      var jwk = {kty: "EC", crv: "P-256", x: x, y: y, ext: true};
+      if(!(pub = s.ecc(pub))){ return {} }
+      var jwk = {kty: "EC", crv: pub.crv, x: pub.x, y: pub.y, ext: true};
       jwk.key_ops = d ? ['sign'] : ['verify'];
       if(d){ jwk.d = d }
       return jwk;

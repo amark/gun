@@ -28,7 +28,7 @@
       try {
         // base64('base64(x):base64(y)') => shim.Buffer(xy)
         const pb = shim.Buffer.concat(
-          pub.replace(/-/g, '+').replace(/_/g, '/').split('.')
+          pub.replace(/-/g, '+').replace(/_/g, '/').split('.').slice(-2)
           .map((t) => shim.Buffer.from(t, 'base64'))
         )
         // id is PGPv4 compliant raw key
