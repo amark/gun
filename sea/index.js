@@ -294,7 +294,7 @@
       s = s.split('~');
       if(!s || !(s = s[1])){ return }
       s = s.split(pubcut);
-      var n = has.call(SEA.opt.ec, s[0])? 3 : 2; // self-described "crv.x.y" or legacy "x.y"
+      var n = /^P-\d+$/.test(s[0])? 3 : 2; // self-described "P-n.x.y", "Name.raw" or legacy "x.y"
       s = s.slice(0,n);
       if(!s || 2 > s.length){ return }
       if('@' === (s[0]||'')[0]){ return }

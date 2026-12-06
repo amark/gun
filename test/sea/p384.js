@@ -60,7 +60,7 @@ describe('SEA P-384', function(){
     expect(SEA.opt.pub('~'+old.pub)).to.be(old.pub);
   });
 
-  it('P-521 table entry works', async function(){
+  it('P-521 (any P-<n> curve, nothing listed) round-trip', async function(){
     var c = await SEA.pair(null, {curve: 'P-521'});
     expect(c.pub.split('.')[0]).to.be('P-521');
     var s = await SEA.sign('hi', c);
@@ -140,8 +140,67 @@ describe('SEA P-384', function(){
     expect(await SEA.verify(s, a.pub)).to.be(undefined);
     expect(await SEA.pair(null, {curve: 'P-999'})).to.be(undefined);
     expect(await SEA.secret(bad, a)).to.be(undefined);
-    expect(SEA.opt.pub('~P-999.x.y')).to.be('P-999.x'); // legacy parse, not a valid key, so writes get rejected.
-    expect(SEA.opt.pub('~P-384.x')).to.be('P-384.x');
+    expect(SEA.opt.pub('~P-999.x.y')).to.be('P-999.x.y'); // parsed as a soul pub, runtime rejects it so writes fail.
+    expect(SEA.opt.pub('~Bogus.abc')).to.be('Bogus.abc');
+  });
+
+  it('bogus tags fail cleanly with SEA.err, never crash', async function(){
+    var s = JSON.parse((await SEA.sign('x', a)).slice(3)), ok = a.pub.split('.').slice(1).join('.');
+    for(var bad of ['P-999.'+ok, 'P-1.'+ok, 'P-256.'+ok, 'Bogus.AAAA', 'Bogus-9.AAAA', 'Ed25519.AAAA', 'Ed25519.', 'P-384.x', '..', 'ML-DSA-65.AAAA']){
+      SEA.err = null; s.s = (/^P-/.test(bad)? 'ES384' : bad.split('.')[0]) + '.AAAA';
+      expect(await SEA.verify(s, bad)).to.be(undefined);
+      expect(await SEA.secret(bad, a)).to.be(undefined);
+    }
+    SEA.err = null;
+    expect(await SEA.verify(s, 'Bogus.AAAA')).to.be(undefined);
+    expect(SEA.err).to.be.ok();
+  });
+
+  var crypto = (root.crypto && root.crypto.subtle)? root.crypto : require('crypto').webcrypto, sup = {};
+  var skip = function(t){ if(!root.document){ t.skip() } else { console.log('unsupported by this runtime, not run') } }; // old browser mocha reporter breaks on pending
+  before(async function(){ // which raw-key WebCrypto names this runtime has, so unsupported ones skip synchronously.
+    for(var n of ['Ed25519', 'Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']){
+      try{ await crypto.subtle.generateKey({name: n}, true, ['sign', 'verify']); sup[n] = 1 }catch(e){}
+    }
+    console.log('runtime WebCrypto raw-key names:', Object.keys(sup).join(' ') || 'none');
+  });
+
+  it('Ed25519 generic: pair, sign, verify, secret (where runtime supports)', function(){
+    if(!sup.Ed25519){ return skip(this) }
+    return (async function(){
+    var e = await SEA.pair(null, {curve: 'Ed25519'}), f = await SEA.pair(null, {curve: 'Ed25519'});
+    expect(e.pub.split('.')[0]).to.be('Ed25519'); expect(e.pub.split('.').length).to.be(2);
+    expect(e.epub.split('.')[0]).to.be('X25519');
+    expect(SEA.opt.pub('~'+e.pub)).to.be(e.pub);
+    var s = await SEA.sign({hi: 1}, e);
+    expect(JSON.parse(s.slice(3)).s.slice(0,8)).to.be('Ed25519.');
+    expect((await SEA.verify(s, e.pub)).hi).to.be(1);
+    expect(await SEA.verify(s, f.pub)).to.be(undefined);
+    expect(await SEA.verify(s, a.pub)).to.be(undefined);
+    expect(await SEA.verify(s, old.pub)).to.be(undefined);
+    var j = JSON.parse(s.slice(3)); j.m.hi = 2;
+    expect(await SEA.verify('SEA'+JSON.stringify(j), e.pub)).to.be(undefined);
+    expect(await SEA.secret(f.epub, e)).to.be(await SEA.secret(e.epub, f));
+    SEA.err = null;
+    expect(await SEA.secret(a.epub, e)).to.be(undefined);
+    expect(String(SEA.err)).to.contain('Mixed curve');
+    }());
+  });
+
+  it('verify any raw-key WebCrypto name the runtime has (ML-DSA, Ed448) from a self-described packet', function(){
+    var names = ['Ed448', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'].filter(function(n){ return sup[n] });
+    if(!names.length){ return skip(this) }
+    return (async function(){
+    for(var n of names){
+      var k = await crypto.subtle.generateKey({name: n}, true, ['sign', 'verify']);
+      var raw; try{ raw = await crypto.subtle.exportKey('raw', k.publicKey) }catch(e){ raw = await crypto.subtle.exportKey('raw-public', k.publicKey) }
+      var b64u = function(b){ return SEA.Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
+      var m = {n: n}, sig = await crypto.subtle.sign({name: n}, k.privateKey, new TextEncoder().encode(JSON.stringify(m)));
+      var pub = n+'.'+b64u(raw), pkt = 'SEA'+JSON.stringify({m: m, s: n+'.'+SEA.Buffer.from(sig).toString('base64')});
+      expect((await SEA.verify(pkt, pub)).n).to.be(n);
+      expect(await SEA.verify(pkt, (await SEA.pair()).pub)).to.be(undefined);
+    }
+    }());
   });
 
   describe('user', function(){
@@ -198,6 +257,36 @@ describe('SEA P-384', function(){
         expect(ack.err).to.be.ok();
         done();
       });
+    });
+    ;['P-521', 'Ed25519'].forEach(function(crv){
+      it('relay put check accepts '+crv+' souls with no table, forged rejected', function(){
+        if('Ed25519' === crv && !sup.Ed25519){ return skip(this) }
+        return (async function(){
+        var g = Gun(), p = await SEA.pair(null, {curve: crv}), q = await SEA.pair(null, {curve: crv}), soul = '~'+p.pub;
+        var send = async function(pair, v, st){
+          var sig = await SEA.sign({'#': soul, '.': 'k', ':': v, '>': st}, pair, null, {raw: 1}), put = {};
+          put[soul] = {_: {'#': soul, '>': {k: st}}, k: JSON.stringify({':': v, '~': sig.s})};
+          g.on('in', {put: put, '#': String.random(9)});
+        };
+        await send(q, 'forged', Gun.state()+9);
+        await new Promise(function(r){ setTimeout(r, 300) });
+        expect(await new Promise(function(r){ g.get(soul).get('k').once(r, {wait: 50}) })).to.be(undefined);
+        await send(p, 'real', Gun.state()+10);
+        await new Promise(function(r){ setTimeout(r, 300) });
+        expect(await new Promise(function(r){ g.get(soul).get('k').once(r) })).to.be('real');
+        }());
+      });
+    });
+    it('user create, auth & put under an Ed25519 ~pub', function(){
+      if(!sup.Ed25519){ return skip(this) }
+      return (async function(){
+      var g = Gun({file: 'radatatest'}), u3 = g.user(), p = await SEA.pair(null, {curve: 'Ed25519'});
+      var w = function(f){ return new Promise(function(r){ f(r) }) };
+      expect((await w(function(r){ u3.create(p, r) })).err).to.not.be.ok();
+      expect((await w(function(r){ u3.auth(p, r) })).err).to.not.be.ok();
+      expect((await w(function(r){ u3.get('x').put('y', r) })).err).to.not.be.ok();
+      expect(await w(function(r){ g.get('~'+p.pub).get('x').once(r) })).to.be('y');
+      }());
     });
     it('legacy P-256 user still works', function(done){
       var g = Gun(), u2 = g.user();

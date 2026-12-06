@@ -19,9 +19,10 @@
       var ecdhSubtle = shim.ossl || shim.subtle;
       var c = S.ecc(pub), mc = S.ecc(epub);
       if(!c || !mc){ throw "Unsupported SEA curve or invalid public key." }
-      if(c.crv !== mc.crv){ throw "Mixed curve secret: " + c.crv + " can not mix with " + mc.crv + "." }
+      if(c.id !== mc.id){ throw "Mixed curve secret: " + c.id + " can not mix with " + mc.id + "." }
+      ecdhSubtle = c.raw? S.native : ecdhSubtle;
       var pubKeyData = keysToEcdhJwk(pub);
-      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },{name: 'ECDH', namedCurve: c.crv}); // Thanks to @sirpy !
+      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },c.raw? {name: c.id} : {name: 'ECDH', namedCurve: c.crv}); // Thanks to @sirpy !
       var privKeyData = keysToEcdhJwk(epub, epriv);
       var derived = await ecdhSubtle.importKey(...privKeyData, false, ['deriveBits']).then(async (privKey) => {
         // privateKey scope doesn't leak out from here!
@@ -53,9 +54,9 @@
         'jwk',
         Object.assign(
           jwk,
-          { x: x, y: y, kty: 'EC', crv: c.crv, ext: true }
+          c.raw? { x: x, kty: 'OKP', crv: c.id, ext: true } : { x: x, y: y, kty: 'EC', crv: c.crv, ext: true }
         ), // ??? refactor
-        {name: 'ECDH', namedCurve: c.crv}
+        c.raw? {name: c.id} : {name: 'ECDH', namedCurve: c.crv}
       ]
     }
 
