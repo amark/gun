@@ -17,17 +17,12 @@
       var epub = pair.epub;
       var epriv = pair.epriv;
       var ecdhSubtle = shim.ossl || shim.subtle;
-      var c = S.ecc(pub), mc = S.ecc(epub);
-      if(!c || !mc){ throw "Unsupported SEA curve or invalid public key." }
-      if(c.id !== mc.id){ throw "Mixed curve secret: " + c.id + " can not mix with " + mc.id + "." }
-      ecdhSubtle = c.raw? S.native : ecdhSubtle;
       var pubKeyData = keysToEcdhJwk(pub);
-      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },c.raw? {name: c.id} : {name: 'ECDH', namedCurve: c.crv}); // Thanks to @sirpy !
+      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },{name: 'ECDH', namedCurve: 'P-256'}); // Thanks to @sirpy !
       var privKeyData = keysToEcdhJwk(epub, epriv);
       var derived = await ecdhSubtle.importKey(...privKeyData, false, ['deriveBits']).then(async (privKey) => {
         // privateKey scope doesn't leak out from here!
-        var derivedBits = await ecdhSubtle.deriveBits(props, privKey, c.bits || 256);
-        if(c.bits){ derivedBits = await ecdhSubtle.digest({name: 'SHA-256'}, derivedBits) } // non-legacy curves hash full secret to 256 bits.
+        var derivedBits = await ecdhSubtle.deriveBits(props, privKey, 256);
         var rawBits = new Uint8Array(derivedBits);
         var derivedKey = await ecdhSubtle.importKey('raw', rawBits,{ name: 'AES-GCM', length: 256 }, true, [ 'encrypt', 'decrypt' ]);
         return ecdhSubtle.exportKey('jwk', derivedKey).then(({ k }) => k);
@@ -45,18 +40,17 @@
 
     // can this be replaced with settings.jwk?
     var keysToEcdhJwk = (pub, d) => { // d === priv
-      var c = S.ecc(pub);
-      if(!c){ throw "Invalid public key." }
+      if('string' !== typeof pub){ throw "Invalid public key." }
       //var [ x, y ] = shim.Buffer.from(pub, 'base64').toString('utf8').split(':') // old
-      var x = c.x, y = c.y // new
+      var [ x, y ] = pub.split('.') // new
       var jwk = d ? { d: d } : {}
       return [  // Use with spread returned value...
         'jwk',
         Object.assign(
           jwk,
-          c.raw? { x: x, kty: 'OKP', crv: c.id, ext: true } : { x: x, y: y, kty: 'EC', crv: c.crv, ext: true }
+          { x: x, y: y, kty: 'EC', crv: 'P-256', ext: true }
         ), // ??? refactor
-        c.raw? {name: c.id} : {name: 'ECDH', namedCurve: c.crv}
+        {name: 'ECDH', namedCurve: 'P-256'}
       ]
     }
 

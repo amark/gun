@@ -29,20 +29,16 @@
         if(cb){ try{ cb() }catch(e){console.log(e)} }
         return;
       }
-      var c = S.ecc(pub);
-      if(!c){ throw "Unsupported SEA curve or invalid public key." }
-      if(c.alg && c.alg+'.' !== json.s.slice(0, c.alg.length+1)){ throw "Signature algorithm does not match key." }
-      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub) : await S.vkey(pub);
+      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub) : await (shim.ossl || shim.subtle).importKey('jwk', S.jwk(pub), {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);
       if(!key){ throw "Invalid public key." }
       var buf, sig, check, tmp; try{
-        var hash = c.alg? new shim.TextEncoder().encode(('string' == typeof json.m)? json.m : await shim.stringify(json.m)) : await sha(json.m);
-        buf = shim.Buffer.from(c.alg? json.s.slice(c.alg.length+1) : json.s, opt.encode || 'base64'); // NEW DEFAULT!
+        var hash = await sha(json.m);
+        buf = shim.Buffer.from(json.s, opt.encode || 'base64'); // NEW DEFAULT!
         sig = new Uint8Array(buf);
-        check = await S.sub(c).verify(c.ver || {name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
+        check = await (shim.ossl || shim.subtle).verify({name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
         if(!check){ throw "Signature did not match." }
       }catch(e){
-        if(c.alg){ throw e } // tagged algs have no legacy fallback, runtime error is a clean SEA.err.
-        if( SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
+        if(SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
           return await SEA.opt.fall_verify(data, pair, cb, opt);
         }
       }
@@ -66,9 +62,10 @@
       if ('string' !== typeof pair) return;
       var hit = knownKeys.get(pair);
       if (hit) return hit;
-      if (!S.ecc(pair)) return;
+      var jwk = S.jwk(pair);
+      if (!jwk.x || !jwk.y) return;
       if (knownKeys.size >= 64) knownKeys.clear();
-      var p = Promise.resolve().then(() => S.vkey(pair));
+      var p = Promise.resolve().then(() => (shim.ossl || shim.subtle).importKey("jwk", jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ["verify"]));
       knownKeys.set(pair, p);
       p.catch(() => { if (knownKeys.get(pair) === p) knownKeys.delete(pair); });
       return p;
