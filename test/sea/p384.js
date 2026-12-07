@@ -165,6 +165,88 @@ describe('SEA P-384', function(){
     console.log('runtime WebCrypto raw-key names:', Object.keys(sup).join(' ') || 'none');
   });
 
+
+  // Real, valid signatures used as downgrade / algorithm-confusion attacks. None of these may verify.
+  var retag = function(s, alg){
+    var j = JSON.parse(s.slice(3)), body = (-1 === j.s.indexOf('.'))? j.s : j.s.split('.').slice(1).join('.');
+    j.s = alg? alg+'.'+body : body;
+    return 'SEA'+JSON.stringify(j);
+  }
+
+  it('weaker or other-alg real signatures cannot verify as a P-384 key (or the reverse)', function(){
+    return (async function(){
+      var c521 = await SEA.pair(null, {curve: 'P-521'});
+      var msg = {hello: 'world', n: 2};
+      var sV = await SEA.sign(msg, a), sA = await SEA.sign(msg, old), sB = await SEA.sign(msg, b), sC = await SEA.sign(msg, c521);
+      expect((await SEA.verify(sV, a.pub)).hello).to.be('world'); // control
+      expect(await SEA.verify(sA, a.pub)).to.be(undefined); // A's valid untagged P-256 vs V
+      expect(await SEA.verify(sB, a.pub)).to.be(undefined); // other P-384 key's valid ES384 vs V
+      expect(await SEA.verify(sC, a.pub)).to.be(undefined); // valid P-521 vs V
+      expect(await SEA.verify(sV, old.pub)).to.be(undefined); // V's P-384 vs A's legacy P-256
+      expect(await SEA.verify(sV, c521.pub)).to.be(undefined); // V's P-384 vs a P-521 pub
+      expect(await SEA.verify(retag(sA, 'ES384'), a.pub)).to.be(undefined); // P-256 bytes wearing an ES384 tag
+      expect(await SEA.verify(retag(sC, 'ES384'), a.pub)).to.be(undefined);
+      if(sup.Ed25519){
+        var e = await SEA.pair(null, {curve: 'Ed25519'});
+        var sE = await SEA.sign(msg, e);
+        expect(await SEA.verify(sE, a.pub)).to.be(undefined);
+        expect(await SEA.verify(sV, e.pub)).to.be(undefined);
+        expect(await SEA.verify(retag(sE, 'ES384'), a.pub)).to.be(undefined);
+      }
+    }());
+  });
+
+  it('hash downgrade: rewritten or weaker-hash sigs fail, hash comes from the key', function(){
+    return (async function(){
+      var msg = 'downgrade';
+      var sV = await SEA.sign(msg, a);
+      expect(await SEA.verify(sV, a.pub)).to.be(msg);
+      expect(await SEA.verify(retag(sV, 'ES256'), a.pub)).to.be(undefined);
+      expect(await SEA.verify(retag(sV, 'ES512'), a.pub)).to.be(undefined);
+      expect(await SEA.verify(retag(sV, ''), a.pub)).to.be(undefined);
+      // A real SHA-256 (and SHA-512) ECDSA signature made with V's P-384 key, tagged ES384 so the prefix matches.
+      // Verify must use SHA-384 from the key, not a hash inferred from anywhere else, and reject.
+      var sub = crypto.subtle, jwk = SEA.opt.jwk(a.pub, a.priv);
+      var key = await sub.importKey('jwk', jwk, {name: 'ECDSA', namedCurve: 'P-384'}, false, ['sign']);
+      var bytes = new TextEncoder().encode(msg);
+      var weak = function(hash, tag){
+        return sub.sign({name: 'ECDSA', hash: {name: hash}}, key, bytes).then(function(sig){
+          return 'SEA'+JSON.stringify({m: msg, s: tag+'.'+SEA.Buffer.from(sig).toString('base64')});
+        });
+      };
+      expect(await SEA.verify(await weak('SHA-256', 'ES384'), a.pub)).to.be(undefined); // tag matches key, hash does not
+      expect(await SEA.verify(await weak('SHA-256', 'ES256'), a.pub)).to.be(undefined); // honest weaker tag, still rejected
+      expect(await SEA.verify(await weak('SHA-512', 'ES384'), a.pub)).to.be(undefined);
+      expect(await SEA.verify(await weak('SHA-384', 'ES384'), a.pub)).to.be(msg); // same key, correct hash, still valid
+    }());
+  });
+
+  it('cross-family confusion: Ed25519 tag on P-384 material and vice versa, Ed25519 key with an ML-DSA tag', function(){
+    if(!sup.Ed25519){ return skip(this) }
+    return (async function(){
+      var e = await SEA.pair(null, {curve: 'Ed25519'});
+      var sV = await SEA.sign('fam', a), sE = await SEA.sign('fam', e);
+      var xy = a.pub.split('.').slice(1).join('.'), x = a.pub.split('.')[1], eRaw = e.pub.split('.')[1];
+      expect(await SEA.verify(retag(sV, 'Ed25519'), 'Ed25519.'+x)).to.be(undefined);
+      expect(await SEA.verify(sE, 'Ed25519.'+x)).to.be(undefined);
+      expect(await SEA.verify(retag(sE, 'ES384'), 'P-384.'+eRaw+'.'+eRaw)).to.be(undefined);
+      expect(await SEA.verify(sV, 'P-384.'+eRaw+'.'+eRaw)).to.be(undefined);
+      expect(await SEA.verify(retag(sE, 'ML-DSA-44'), 'ML-DSA-44.'+eRaw)).to.be(undefined);
+      expect(await SEA.verify(sE, 'ML-DSA-44.'+eRaw)).to.be(undefined);
+    }());
+  });
+
+  it('soul/key swap: K1 data under ~K2, or the same x.y with a swapped tag, is rejected', function(){
+    return (async function(){
+      var s1 = await SEA.sign('swap', a), xy = a.pub.split('.').slice(1).join('.');
+      expect(await SEA.verify(s1, b.pub)).to.be(undefined); // valid P-384 from K1 vs K2
+      expect(await SEA.verify(s1, 'P-521.'+xy)).to.be(undefined); // same coords, P-521 tag
+      expect(await SEA.verify(retag(s1, 'ES512'), 'P-521.'+xy)).to.be(undefined); // tag rewritten to match the swapped soul
+      expect(await SEA.verify(s1, xy)).to.be(undefined); // tag stripped from the pub (legacy x.y)
+      expect(await SEA.verify(retag(s1, ''), xy)).to.be(undefined);
+    }());
+  });
+
   it('Ed25519 generic: pair, sign, verify, secret (where runtime supports)', function(){
     if(!sup.Ed25519){ return skip(this) }
     return (async function(){
@@ -288,6 +370,99 @@ describe('SEA P-384', function(){
       expect(await w(function(r){ g.get('~'+p.pub).get('x').once(r) })).to.be('y');
       }());
     });
+
+    it('relay put check rejects weaker/other-alg, downgraded, and soul-swapped puts; owner control accepted', function(){
+      return (async function(){
+        var wait = function(ms){ return new Promise(function(r){ setTimeout(r, ms) }) };
+        var read = function(g, soul, key){ return new Promise(function(r){ g.get(soul).get(key).once(r, {wait: 50}) }) };
+        var peer = async function(g, soul, key, val, st, sigS, extra){
+          var rec = {':': val, '~': sigS}; if(extra){ Object.keys(extra).forEach(function(k){ rec[k] = extra[k] }) }
+          var put = {}, node = {_: {'#': soul, '>': {}}}; node._['>'][key] = st; node[key] = JSON.stringify(rec); put[soul] = node;
+          g.on('in', {put: put, '#': String.random(9)});
+          await wait(300);
+        };
+        var signPut = async function(pair, soul, key, val, st){
+          return (await SEA.sign({'#': soul, '.': key, ':': val, '>': st}, pair, null, {raw: 1})).s;
+        };
+        var run = async function(owner, attacker){
+          var g = Gun(), soul = '~'+owner.pub, key = 'k', st = Gun.state()+1, s;
+          s = await signPut(owner, soul, key, 'own0', st);
+          await peer(g, soul, key, 'own0', st, s);
+          expect(await read(g, soul, key)).to.be('own0');
+          var attacks = [];
+          // 1. attacker's valid sigs (legacy P-256, other P-384, P-521, Ed25519) under the owner's soul
+          st = Gun.state()+2; attacks.push({val:'p256', st:st, s: await signPut(attacker, soul, key, 'p256', st)});
+          st = Gun.state()+3; attacks.push({val:'other384', st:st, s: await signPut(b, soul, key, 'other384', st)});
+          var c521 = await SEA.pair(null, {curve: 'P-521'});
+          st = Gun.state()+4; attacks.push({val:'p521', st:st, s: await signPut(c521, soul, key, 'p521', st)});
+          if(sup.Ed25519){
+            var e = await SEA.pair(null, {curve: 'Ed25519'});
+            st = Gun.state()+5; attacks.push({val:'ed', st:st, s: await signPut(e, soul, key, 'ed', st)});
+          }
+          // 2. owner's real sig with the hash/tag rewritten
+          if(owner.pub.split('.')[0].indexOf('P-')===0 || owner.pub.split('.').length>2){ // only tagged (non-legacy) sigs have a prefix to rewrite
+            st = Gun.state()+6;
+            var honest = await SEA.sign({'#': soul, '.': key, ':': 'down', '>': st}, owner, null, {raw: 1});
+            ['ES256','ES512',''].forEach(function(alg){ attacks.push({val:'down', st:st, s: JSON.parse(retag('SEA'+JSON.stringify(honest), alg).slice(3)).s}) });
+            // also a real weaker-hash sig on the same P-384 key, wearing the key's own tag
+          }
+          // 4. same x.y with a swapped tag as the soul; signed over that swapped soul so pack/verify is the only check
+          if(3 === owner.pub.split('.').length){
+            st = Gun.state()+7; var swapped = '~P-521.'+owner.pub.split('.').slice(1).join('.');
+            await peer(g, swapped, key, 'swap', st, await signPut(owner, swapped, key, 'swap', st));
+            expect(await read(g, swapped, key)).to.be(undefined);
+            st = Gun.state()+8; var stripped = '~'+owner.pub.split('.').slice(1).join('.');
+            await peer(g, stripped, key, 'strip', st, await signPut(owner, stripped, key, 'strip', st));
+            expect(await read(g, stripped, key)).to.be(undefined);
+          }
+          for(var i = 0; i < attacks.length; i++){
+            await peer(g, soul, key, attacks[i].val, attacks[i].st, attacks[i].s);
+            expect(await read(g, soul, key)).to.be('own0');
+          }
+          st = Gun.state()+80; s = await signPut(owner, soul, key, 'own1', st);
+          await peer(g, soul, key, 'own1', st, s);
+          expect(await read(g, soul, key)).to.be('own1');
+        };
+        await run(await SEA.pair(), old); // P-384 soul, attacks include legacy P-256
+        await run(old, await SEA.pair()); // legacy P-256 soul, attacks include P-384
+      }());
+    });
+
+    it('a cert signed by a weaker or other-alg key does not grant writes', function(){
+      return (async function(){
+        var wait = function(ms){ return new Promise(function(r){ setTimeout(r, ms) }) };
+        var read = function(g, soul, key){ return new Promise(function(r){ g.get(soul).get(key).once(r, {wait: 50}) }) };
+        var g = Gun(), V = await SEA.pair(), A = old, soul = '~'+V.pub, key = 'inbox';
+        var putCert = async function(val, st, signer, certAuth, putter){
+          var sig = await SEA.sign({'#': soul, '.': key, ':': val, '>': st}, signer, null, {raw: 1});
+          var cert = await SEA.certify(putter.pub, {'*': key}, certAuth, null, {raw: 1});
+          var put = {}; put[soul] = {_: {'#': soul, '>': {}}}; put[soul]._['>'][key] = st;
+          put[soul][key] = JSON.stringify({':': val, '~': sig.s, '+': cert, '*': putter.pub});
+          g.on('in', {put: put, '#': String.random(9)});
+          await wait(300);
+        };
+        // seed the soul with an owner write so we can see it stay put
+        var st0 = Gun.state()+1, sig0 = await SEA.sign({'#': soul, '.': key, ':': 'seed', '>': st0}, V, null, {raw: 1});
+        var put = {}; put[soul] = {_: {'#': soul, '>': {inbox: st0}}, inbox: JSON.stringify({':': 'seed', '~': sig0.s})};
+        g.on('in', {put: put, '#': String.random(9)});
+        await wait(300);
+        expect(await read(g, soul, key)).to.be('seed');
+        await putCert('from-p256', Gun.state()+2, A, A, A); // cert signed by legacy P-256 attacker
+        expect(await read(g, soul, key)).to.be('seed');
+        var C = await SEA.pair(null, {curve: 'P-521'});
+        await putCert('from-p521', Gun.state()+3, C, C, C);
+        expect(await read(g, soul, key)).to.be('seed');
+        if(sup.Ed25519){
+          var E = await SEA.pair(null, {curve: 'Ed25519'});
+          await putCert('from-ed', Gun.state()+4, E, E, E);
+          expect(await read(g, soul, key)).to.be('seed');
+        }
+        // control: owner-issued cert, attacker-signed data, write allowed
+        await putCert('granted', Gun.state()+5, A, V, A);
+        expect(await read(g, soul, key)).to.be('granted');
+      }());
+    });
+
     it('legacy P-256 user still works', function(done){
       var g = Gun(), u2 = g.user();
       u2.auth(old, function(at){
