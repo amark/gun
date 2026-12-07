@@ -463,6 +463,89 @@ describe('SEA P-384', function(){
       }());
     });
 
+    describe('junk-field fix', function(){
+      this.timeout(1000 * 30);
+      var wait = function(ms){ return new Promise(function(r){ setTimeout(r, ms || 300) }) };
+      // A "relay" in memory: every out of A or B is handed to the other one.
+      var link = function(a, b){
+        var fwd = function(from, to){ from.on('out', function(msg){ if(msg.put){ var c = JSON.parse(JSON.stringify(msg)); outs.push(c); to.on('in', c) } this.to.next(msg) }) };
+        fwd(a, b); fwd(b, a);
+      };
+      var outs = [];
+      var relayed = function(soul, key){ return outs.map(function(m){ return m.put[soul] && m.put[soul][key] }).filter(function(v){ return undefined !== v }) }; // every SEA value handed between A & B
+      var stored = function(g, soul, key){ return g._.graph[soul] && g._.graph[soul][key] };
+      var peer = function(g, soul, key, v, st){
+        var put = {}; put[soul] = {_: {'#': soul, '>': {}}}; put[soul][key] = v; put[soul]._['>'][key] = st;
+        g.on('in', {put: put, '#': String.random(9), _: function(){ this.via = {url: 'peer'} }});
+      };
+      var sigOf = async function(pair, soul, key, val, st){ return (await SEA.sign({'#': soul, '.': key, ':': val, '>': st}, pair, null, {raw: 1})).s };
+      ;[['P-384', null], ['legacy P-256', {curve: 'P-256'}], ['Ed25519', {curve: 'Ed25519'}]].forEach(function(cs){
+        it('prepended 5MB & appended junk on a '+cs[0]+' soul is not stored or relayed, plain resend works', function(){
+          if(cs[0] === 'Ed25519' && !sup.Ed25519){ return skip(this) }
+          return (async function(){
+            var owner = await SEA.pair(null, cs[1]), soul = '~'+owner.pub, key = 'k';
+            var A = Gun({rad: false}), B = Gun({rad: false}); link(A, B);
+            var st = Gun.state(), sg = await sigOf(owner, soul, key, 'hello', st), canon = JSON.stringify({':': 'hello', '~': sg});
+            peer(A, soul, key, canon, st); await wait();
+            expect(stored(A, soul, key)).to.be(canon); expect(stored(B, soul, key)).to.be(canon);
+            // same state, prepended 5MB junk key "p" (sorts after ':')
+            var big = 'z'.repeat(5 * 1024 * 1024);
+            peer(A, soul, key, JSON.stringify({p: big, ':': 'hello', '~': sg}), st); await wait(800);
+            expect(stored(A, soul, key)).to.be(canon); expect(stored(B, soul, key)).to.be(canon);
+            // newer state, prepended junk
+            var st2 = Gun.state() + 3, sg2 = await sigOf(owner, soul, key, 'two', st2), c2 = JSON.stringify({':': 'two', '~': sg2});
+            peer(A, soul, key, JSON.stringify({p: big, ':': 'two', '~': sg2}), st2); await wait(800);
+            expect(stored(A, soul, key)).to.be(c2); expect(stored(B, soul, key)).to.be(c2);
+            // newer state, appended junk
+            var st3 = Gun.state() + 6, sg3 = await sigOf(owner, soul, key, 'three', st3), c3 = JSON.stringify({':': 'three', '~': sg3});
+            peer(A, soul, key, JSON.stringify({':': 'three', '~': sg3, q: big}), st3); await wait(800);
+            expect(stored(A, soul, key)).to.be(c3); expect(stored(B, soul, key)).to.be(c3);
+            expect(stored(A, soul, key).length < 1000).to.be(true);
+            // nothing relayed between A & B ever carried the junk key
+            relayed(soul, key).forEach(function(v){ expect(v.length < 1000 && -1 === v.indexOf('"p":') && -1 === v.indexOf('"q":')).to.be(true) });
+            expect(relayed(soul, key).length > 0).to.be(true);
+            // resend plain copy with newer state still works
+            var st4 = Gun.state() + 9, c4 = JSON.stringify({':': 'four', '~': await sigOf(owner, soul, key, 'four', st4)});
+            peer(A, soul, key, c4, st4); await wait();
+            expect(stored(A, soul, key)).to.be(c4); expect(stored(B, soul, key)).to.be(c4);
+            // junk with a bad signature is still rejected outright
+            var st5 = Gun.state() + 12;
+            peer(A, soul, key, JSON.stringify({p: 'zz', ':': 'evil', '~': await sigOf(b, soul, key, 'evil', st5)}), st5); await wait();
+            expect(stored(A, soul, key)).to.be(c4);
+          }());
+        });
+      });
+      it('cert writes stay canonical, junk around them is dropped', function(){
+        return (async function(){
+          var alice = await SEA.pair(), bob = await SEA.pair(), soul = '~'+alice.pub, key = 'inbox';
+          var A = Gun({rad: false}), B = Gun({rad: false}); link(A, B);
+          var cert = await SEA.certify(bob, {'*': key}, alice, null, {raw: 1});
+          var st = Gun.state(), s = await sigOf(bob, soul, key, 'hi', st);
+          var canon = JSON.stringify({':': 'hi', '~': s, '+': cert, '*': bob.pub});
+          peer(A, soul, key, canon, st); await wait();
+          expect(stored(A, soul, key)).to.be(canon); expect(stored(B, soul, key)).to.be(canon);
+          var st2 = Gun.state() + 3, s2 = await sigOf(bob, soul, key, 'hi2', st2);
+          peer(A, soul, key, JSON.stringify({p: 'z'.repeat(100000), ':': 'hi2', '~': s2, '+': cert, '*': bob.pub, q: 'zz'}), st2); await wait();
+          expect(stored(A, soul, key)).to.be(JSON.stringify({':': 'hi2', '~': s2, '+': cert, '*': bob.pub}));
+          expect(stored(B, soul, key)).to.be(stored(A, soul, key));
+          // honest RAD-sorted cert order (* + : ~) is preserved byte for byte, junk around it dropped
+          var st4 = Gun.state() + 5, s4 = await sigOf(bob, soul, key, 'hi4', st4);
+          var rad = JSON.stringify({'*': bob.pub, '+': cert, ':': 'hi4', '~': s4});
+          peer(A, soul, key, rad, st4); await wait();
+          expect(stored(A, soul, key)).to.be(rad); expect(stored(B, soul, key)).to.be(rad);
+          var st5 = Gun.state() + 7, s5 = await sigOf(bob, soul, key, 'hi5', st5);
+          var rad5 = JSON.stringify({'*': bob.pub, '+': cert, ':': 'hi5', '~': s5});
+          peer(A, soul, key, JSON.stringify({p: 'zz', '*': bob.pub, '+': cert, ':': 'hi5', '~': s5, q: 'zz'}), st5); await wait();
+          expect(stored(A, soul, key)).to.be(rad5); expect(stored(B, soul, key)).to.be(rad5);
+          // lone '*' (no cert) is treated as a cert write with no cert and rejected
+          var st3 = Gun.state() + 6, s3 = await sigOf(bob, soul, key, 'hi3', st3), before = stored(A, soul, key);
+          peer(A, soul, key, JSON.stringify({'*': 'z'.repeat(1000), ':': 'hi3', '~': s3}), st3); await wait();
+          expect(stored(A, soul, key)).to.be(before);
+          expect(stored(B, soul, key)).to.be(stored(A, soul, key));
+        }());
+      });
+    });
+
     it('legacy P-256 user still works', function(done){
       var g = Gun(), u2 = g.user();
       u2.auth(old, function(at){

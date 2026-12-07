@@ -1662,7 +1662,7 @@
         return;
       }
 
-      const verifyMsg = keyPub => {
+      const verifyMsg = (keyPub, cert) => {
         var mctx = msg._;
         var allowLegacy = Boolean(('function' == typeof mctx && mctx.faith && has.call(mctx, 'faith') && !(mctx.via && has.call(mctx, 'via'))) || (SEA.opt.legacy && has.call(SEA.opt, 'legacy')));
         SEA.opt.pack(msg.put, packed => {
@@ -1671,7 +1671,7 @@
             if (u === data) return no("Unverified data.") // make sure the signature matches the account it claims to be on. // reject any updates that are signed with a mismatched account.
             if ((tmp = link_is(data)) && pub === SEA.opt.pub(tmp)) (at.sea.own[tmp] = at.sea.own[tmp] || Object.create(null))[pub] = 1
             msg.put['='] = data;
-            return eve.to.next(msg);
+            SEA.opt.canon(msg.put, cert, function(){ eve.to.next(msg) }); // drop unsigned outer junk keys (junk-field attack)
           });
         })
       }
@@ -1679,7 +1679,7 @@
       if(rawStar){ // check if cert ('+') and putter's pub ('*') exist
         // verify cert with graph owner's pub before permitting putter's pub ('*')
         verify(rawPlus||'', rawStar, get(raw, ':'), _ => { // Thanks @MiniTurtle - verify cert first & don't rely on any && combos.
-          verifyMsg(rawStar);
+          verifyMsg(rawStar, 1);
         });
         return;
       }
@@ -1710,6 +1710,21 @@
       if('@' === (s[0]||'')[0]){ return }
       s = s.join('.');
       return s;
+    }
+    SEA.opt.canon = function(put, cert, cb){ var v = put[':'], err, j; // native JSON (not JSON.*Async, yson sorts keys) keeps key order. After verify, keep ONLY the signed value ':' '~' (+ cert '+' {m,s} & '*' pub on cert writes), drop any other unsigned key (junk-field attack)
+      if('string' !== typeof v || '{' !== v[0]){ return cb() }
+      try{ j = JSON.parse(v) }catch(e){ err = e }
+      if(err || !j || 'object' !== typeof j || Array.isArray(j) || !has.call(j, ':') || u === j[':'] || 'string' !== typeof j['~']){ return cb() }
+      var o = {}, c = j['+'], star = j['*'], w = {}, s;
+      o[':'] = j[':']; o['~'] = j['~'];
+      if(cert && c && 'object' === typeof c && !Array.isArray(c) && 'string' === typeof star && star){ // cert write
+        Object.keys(c).forEach(function(k){ if(('m' === k || 's' === k) && has.call(c, k)){ w[k] = c[k] } }); // keep cert {m,s} order as sent
+        o['+'] = w; o['*'] = star;
+        if('*+:~' === Object.keys(j).filter(function(k){ return ':' === k || '~' === k || '+' === k || '*' === k }).join('')){ o = {'*': star, '+': w, ':': j[':'], '~': j['~']} } // RAD/yson store keys sorted, keep that honest form as is
+      }
+      try{ s = JSON.stringify(o) }catch(e){}
+      if('string' === typeof s && s !== v){ put[':'] = s }
+      cb();
     }
     SEA.opt.stringy = function(t){
       // TODO: encrypt etc. need to check string primitive. Make as breaking change.
