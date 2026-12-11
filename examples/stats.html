@@ -120,8 +120,8 @@
   }
   ;(function(){
   var host = location.hostname || '';
-  var local = !host || 'localhost' === host || /^127\./.test(host) || '::1' === host || '[::1]' === host || /\.local$/i.test(host);
-  if('http:' === location.protocol && !local){
+  var local = 'localhost' === host || /^127\./.test(host) || '::1' === host || '[::1]' === host;
+  if('https:' !== location.protocol && 'file:' !== location.protocol && !local){
     $('#https-box').removeClass('none');
     if(/^(?!0)(?!.*\.$)((1?\d?\d|25[0-5]|2[0-4]\d)(\.|$)){4}$/.test(host) || 0 <= host.indexOf(':')){
       $('#https, #email').addClass('none');
