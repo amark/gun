@@ -51,8 +51,7 @@ git checkout "$VERSION"
 git pull
 
 mkdir -p node_modules
-node -v || { git clone https://github.com/isaacs/nave && ./nave/nave.sh usemain stable; }
-npm install .
-[ "1" = "$EXIT" ] && exit 0
+node -v || { git clone https://github.com/isaacs/nave; . ./nave/nave.sh usemain stable; }
+npm install . || { echo "failed, try reinstall after running: rm -rf '$(command -v node)' '$(command -v npm)'"; exit 1; }
 npm start &
 echo 'if the "hello" message DOES NOT print then try again replacing `| sh` with `| sudo sh`'
