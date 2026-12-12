@@ -22,7 +22,7 @@
 	}
 	var gun = GUN({
 		peers: (env.PEERS||'').split(','),
-		web: opt.server.listen(opt.port = opt.port||env.PORT||process.argv[2]||8765)
+		web: opt.server.listen(opt.port = opt.port||env.PORT||process.argv[2]||80).once('error',function(){ opt.server.listen(opt.port = 8765) })
 	});
 
 	console.log('Relay peer started! Open browser to your URL/IP.\nlocalhost:'+opt.port+'/gun');
