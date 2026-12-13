@@ -26,7 +26,7 @@ It sends strings to the webview in the format:
       args: [<serialized arg>]
     }
 
-When the webview succeeds in completeing that method, it gets backs:
+When the webview succeeds in completing that method, it gets backs:
 
     {
       id: <id>,
