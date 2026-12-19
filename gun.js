@@ -1661,7 +1661,10 @@
 		}
 		function map(msg){ this.to.next(msg);
 			var cat = this.as, gun = msg.$, at = gun._, put = msg.put, tmp;
-			if(!at.soul && !msg.$$){ return } // this line took hundreds of tries to figure out. It only works if core checks to filter out above chains during link tho. This says "only bother to map on a node" for this layer of the chain. If something is not a node, map should not work.
+			// Allow mapping even without a soul for user chains, as soul may not be
+			// set consistently due to SEA encryption/async operations. If the data has
+			// a put property, it should be processed.
+			if(!put && !at.soul && !msg.$$){ return }
 			if((tmp = cat.lex) && !String.match(msg.get|| (put||'')['.'], tmp['.'] || tmp['#'] || tmp)){ return }
 			Gun.on.link(msg, cat);
 		}
