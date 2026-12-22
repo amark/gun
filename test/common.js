@@ -121,6 +121,26 @@ describe('Gun', function(){
 				});
 			});
 
+			it('stringify serializes toJSON results like JSON.stringify', function(done){
+				var obj = {
+					arr: [{toJSON: function(){ return false }}, undefined, , function(){}, Symbol('skip')],
+					empty: {toJSON: function(){ return '' }},
+					nested: {toJSON: function(){ return {x: [1, 2]} }},
+					nil: {toJSON: function(){ return null }},
+					quoted: {toJSON: function(){ return 'a"b\nc' }},
+					skip: {toJSON: function(){ return undefined }},
+					when: new Date(0),
+					zero: {toJSON: function(){ return 0 }}
+				};
+				JSON.stringifyAsync(obj, function(err, text){
+					if(err){ return done(err); }
+					try{
+						expect(JSON.parse(text)).to.be.eql(JSON.parse(JSON.stringify(obj)));
+					}catch(e){ return done(e); }
+					done();
+				});
+			});
+
 			// yson bug found thanks to @SEBK4C for finding
 			it('preserves key names across slice yields', function(done){
 				var obj = {
