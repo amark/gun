@@ -2096,6 +2096,7 @@
 					opt.mesh.hi(peer);
 				}
 				wire.onmessage = function(msg){
+					clearTimeout(peer.ping);
 					if(!msg){ return }
 					opt.mesh.hear(msg.data || msg, peer);
 				};
@@ -2122,8 +2123,8 @@
 				Object.keys(opt.peers || '').forEach(function(id){
 					var p = opt.peers[id], w = p && p.wire;
 					if(!p || !p.url){ return }
-					if(eve && eve.persisted && w){ w.onclose = w.onerror = w.onopen = w.onmessage = null; opt.mesh.bye(p); }
-					else if(w && w.readyState < 2){ return }
+					if(eve && eve.persisted && w){ return w.close() }
+					if(w && w.readyState < 2){ return 1 === w.readyState && (clearTimeout(p.ping), p.ping = setTimeout(function(){ w.close() }, wait), opt.mesh.say({dam: '?', pid: root.opt.pid}, p)) }
 					delete p.retry; clearTimeout(p.defer); open(p);
 				});
 			}
