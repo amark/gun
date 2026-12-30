@@ -1,0 +1,116 @@
+# Gun relay peer, with a hard 1 GiB cap on stored data.
+#
+# Why this file exists
+# --------------------
+# A public Gun relay has no built-in total storage cap: any peer can
+# write graph data to it, and the RAD store in /data just keeps growing.
+# Left uncapped, an abused relay can fill the host disk. This compose
+# file caps the relay at 1 GiB, so a runaway / abused relay fails
+# loudly (writes fail, container restarts) instead of taking the host
+# down with it. Data loss when the cap fills, or on a fresh install,
+# is acceptable for a throwaway public relay; do not use this setup
+# for data you need to keep.
+#
+# How the 1 GiB cap actually works (read this before changing it)
+# ----------------------------------------------------------------
+# Gun itself has no total-size setting, and Docker cannot cap a
+# bind-mounted volume:
+#   * `storage_opt: size:` only limits the container's writable
+#     layer, NOT a bind mount or a named volume. Do not add it
+#     here and claim the data is capped.
+#   * A standard local named volume has no built-in size limit,
+#     and a `size` driver option only works if the host filesystem
+#     has project quotas enabled (XFS pquota / ext4 prjquota),
+#     which cannot be assumed on a normal VPS.
+# So the cap is enforced at the filesystem level instead:
+#   * `scripts/setup-data.sh` creates a fixed 1 GiB ext4 image
+#     (`./data.img`) and mounts it on `./data`.
+#   * This compose file bind-mounts `./data` to `/data` in the
+#     container, which is where Gun's RAD store writes (the
+#     container's working directory is /data, and
+#     `examples/http.js` passes no `file:` option to Gun, so the
+#     `radata` directory lands in /data).
+#   * Once `./data` is full (1 GiB), writes fail with ENOSPC.
+#     The relay keeps serving reads from what is already stored,
+#     but new writes are rejected until you run
+#     `scripts/clean.sh` (which wipes the data) or recreate a
+#     larger image.
+# You MUST run `scripts/setup-data.sh` before the first
+# `docker compose up`, and after every reboot if the fstab entry
+# it adds is removed. If `./data` is a plain directory instead of
+# the loop mount, the cap DOES NOT apply and data is uncapped.
+# Verify with `scripts/check-cap.sh` before relying on the cap.
+#
+# TLS / certificates
+# -------------------
+# There is no TLS or certificate generation in this container.
+# Terminate TLS at your reverse proxy (Caddy, nginx, Cloudflare,
+# ...), which proxies to the relay on plain HTTP at
+# 127.0.0.1:8765. Example Caddy fragment (adapt the host):
+#   example.com {
+#     reverse_proxy /gun* 127.0.0.1:8765
+#   }
+# Then the peer URL is https://example.com/gun
+#
+# Peer URL
+# --------
+# Clients connect to the relay as a peer at `<host>/gun`, e.g.
+# `Gun('https://example.com/gun')` or
+# `Gun({ peers: ['https://example.com/gun'] })`.
+# Note: a plain browser GET to `/gun` returns 302 to `/#gun`
+# from Gun itself; that is normal. A Gun client does a websocket
+# upgrade to `/gun` and gets 101 Switching Protocols.
+#
+# Usage
+# -----
+#   bash scripts/setup-data.sh   # one time, and after a wipe; needs root
+#   bash scripts/check-cap.sh    # verify ./data is the 1 GiB mount
+#   docker compose up -d --build
+#   docker compose ps
+#   docker compose logs --tail=50
+# To start fresh (wipes all relay data and container logs):
+#   bash scripts/clean.sh --yes
+#   bash scripts/setup-data.sh
+#   docker compose up -d --build
+#
+# Deploying with a wrapper directory
+# ----------------------------------
+# This file assumes the checkout IS the working directory (build
+# context `.`, data in `./data`). If you deploy with a wrapper
+# directory (e.g. /opt/gun with the checkout in ./source), change
+# `build.context` to `./source` and run the scripts from the
+# wrapper directory instead, so `./data` / `./data.img` live
+# next to the wrapper's compose file.
+
+services:
+  gun:
+    container_name: gun-relay
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Same entrypoint as the Dockerfile's `npm start`
+    # (`node examples/http.js`); explicit so the relay command
+    # is visible here and does not depend on package.json.
+    command: ["node", "/work/examples/http.js"]
+    working_dir: /data
+    environment:
+      # Plain HTTP only; TLS is terminated by the reverse proxy.
+      # `examples/http.js` only enables HTTPS if HTTPS_KEY and
+      # HTTPS_CERT are set, which they are not here.
+      PORT: "8765"
+    ports:
+      # Localhost only. Do not publish 8765 on 0.0.0.0 unless
+      # you mean to expose the relay directly without a proxy.
+      - "127.0.0.1:8765:8765"
+    volumes:
+      # MUST be the 1 GiB loop mount created by
+      # scripts/setup-data.sh. A plain ./data directory here
+      # is uncapped.
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+    init: true
