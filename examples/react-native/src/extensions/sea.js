@@ -1194,7 +1194,7 @@
         each.end = function(ctx){ // TODO: Can't you just switch this to each.end = cb?
           if(each.err){ return }
           if((each.err = ctx.err) || ctx.no){
-            console.log('NO!', each.err, msg.put); // 451 mistmached data FOR MARTTI
+            console.log('NO!', each.err, msg.put); // 451 mismatched data FOR MARTTI
             return;
           }
           if(!each.end.ed){ return }
