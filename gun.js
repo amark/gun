@@ -587,7 +587,7 @@
 						if('_' === key){ continue }
 						var val = node[key], state = states[key];
 						if(('number' !== typeof state) || (state - state !== 0) || !has.call(states, key)){ bad = bad || (ERR+cut(key)+"on"+cut(soul)+"no state."); delete node[key]; delete states[key]; continue }
-						if(!valid(val)){ bad = bad || (ERR+cut(key)+"on"+cut(soul)+"bad "+(typeof val)+cut(val)); delete node[key]; delete states[key]; continue }
+						if(!valid(val)){ bad = bad || (ERR+cut(key)+"on"+cut(soul)+"bad "+(typeof val)); delete node[key]; delete states[key]; continue } // Thanks @geo-chen for not trimming value.
 						//ctx.all++; //ctx.ack[soul+key] = '';
 						ham(val, key, soul, state, msg);
 						++C; // courtesy count;
