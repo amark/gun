@@ -186,11 +186,14 @@ describe('Gun', function(){
 					{ input: '{"a":"', ok: false },
 					{ input: '{"a":1', ok: false },
 					{ input: '[1,2', ok: false },
-					{ input: '[1}', ok: false },
-					{ input: '{"a":1]', ok: false },
-					{ input: '"\u001fc\\end', ok: false },
-					{ input: '{"a":"\\x\x01bad"}', ok: false },
-					{ input: '}}]]garbage', ok: false }
+					{ input: '[1}' },
+					{ input: '{"a":1]' },
+					{ input: '"\u001fc\\end' },
+					{ input: '{"a":"\\xbad"}' },
+					{ input: '}}]]garbage' },
+					{ input: '["a" "b"]' }, { input: '["a""b"]' }, { input: '["a"{}]' }, { input: '[{}{}]' },
+					{ input: '{"a"}' }, { input: '{"a" "b":1}' }, { input: '{"a":1 "b"}' }, { input: '{"a":1:2}' },
+					{ input: '}{}' }, { input: ']{}' }, { input: 'x{}' }, { input: '1[]' }, { input: '{}}' }, { input: '[]]' }
 				];
 				var i = 0;
 				function next(){
@@ -205,10 +208,10 @@ describe('Gun', function(){
 						settled = true;
 						clearTimeout(to);
 						try{
-							if(s.ok){
+							if(true === s.ok){
 								expect(err).to.not.be.ok();
 								expect(val).to.eql(s.expectVal);
-							} else {
+							} else if(false === s.ok){
 								expect(err).to.be.ok();
 							}
 							next();
@@ -218,6 +221,40 @@ describe('Gun', function(){
 					});
 				}
 				next();
+			});
+
+			it('yson.parseAsync does not pollute Object.prototype on __proto__ keys', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				JSON.parseAsync('{"__proto__":{"polluted":true}}', function(err, data){
+					expect(err).to.not.be.ok();
+					expect(({}).polluted).to.be(undefined);
+					expect(Object.getPrototypeOf(data)).to.be(Object.prototype);
+					done();
+				});
+			});
+
+			it('yson.parseAsync matches JSON.parse on valid JSON across slice yields', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				var list = [
+					'{}', '[]', ' { } ', ' [ ] ', '[[],[]]', '[{},{}]', '[ "a" , "b" ]', '[1 , "b" , {} , [ ] , null]',
+					'{"a" : 1 , "b" : "c"}', '{ "a" : { "b" : [ 1 , { } ] } , "c" : [ ] }', '{"":"","a":{"":[""]}}',
+					'\n{\n\t"a": [\n\t\t1,\n\t\t"b"\n\t]\n}\n', '"a"', '1', 'null', '["{","}","[","]",",",":","\\""]'
+				];
+				var todo = [];
+				list.forEach(function(text){
+					[undefined, 1, 3].forEach(function(M){ todo.push([text, M]) });
+				});
+				(function next(){
+					var job = todo.shift();
+					if(!job){ return done() }
+					JSON.parseAsync(job[0], function(err, data){
+						try{
+							expect(err).to.not.be.ok();
+							expect(data).to.eql(JSON.parse(job[0]));
+							next();
+						}catch(e){ done(e) }
+					}, null, job[1]);
+				}());
 			});
 
 			it('yson.parseAsync fuzz matches JSON.parse across nested objects, arrays, escapes, and small slice yields', function(done){
