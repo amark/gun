@@ -543,7 +543,7 @@
     SEA.opt.fall_verify = async function(data, pair, cb, opt, f){
       if(f === SEA.opt.fallback){ throw "Signature did not match" } f = f || 1;
       var tmp = data||'';
-      if(tmp && 'object' === typeof tmp && has.call(tmp, ':') && !SEA.opt.check(tmp[':'])){ throw "Signature did not match." }
+      if(tmp && 'object' === typeof tmp && has.call(tmp, ':') && !SEA.opt.check(tmp[':'])){ throw "Signature did not match." } // Thanks @OisinHick - don't shuffle via stripped SEA fallback.
       data = SEA.opt.unpack(data) || data;
       var json = await S.parse(data), pub = ('string' === typeof pair) ? pair : get(pair, 'pub');
       if(!json || 'object' !== typeof json || u === json.m || 'string' !== typeof json.s || !has.call(json, 'm') || !has.call(json, 's')){ throw "Signature did not match." }
