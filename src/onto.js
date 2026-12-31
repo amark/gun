@@ -1,9 +1,10 @@
 ;(function(){
 
 // On event emitter generic javascript utility.
+Object.create||(Object.create = function(){return {}});
 module.exports = function onto(tag, arg, as){
 	if(!tag){ return {to: onto} }
-	var u, f = 'function' == typeof arg, tag = (this.tag || (this.tag = {}))[tag] || f && (
+	var u, f = 'function' == typeof arg, tag = (this.tag || (this.tag = Object.create(null)))[tag] || f && (
 		this.tag[tag] = {tag: tag, to: onto._ = { next: function(arg){ var tmp;
 			if(tmp = this.to){ tmp.next(arg) }
 	}}});

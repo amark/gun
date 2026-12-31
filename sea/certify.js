@@ -20,9 +20,9 @@
           if ((typeof certificants === 'string' || Array.isArray(certificants)) && certificants.indexOf('*') > -1) return '*'
           if (typeof certificants === 'string') return certificants
           if (Array.isArray(certificants)) {
-            if (certificants.length === 1 && certificants[0]) return typeof certificants[0] === 'object' && certificants[0].pub ? certificants[0].pub : typeof certificants[0] === 'string' ? certificants[0] : null
+            if (certificants.length === 1 && certificants[0]) return typeof certificants[0] === 'object' ? certificants[0].pub : typeof certificants[0] === 'string' ? certificants[0] : null
             certificants.map(certificant => {
-              if (typeof certificant ==='string') data.push(certificant)
+              if (typeof certificant === 'string') data.push(certificant)
               else if (typeof certificant === 'object' && certificant.pub) data.push(certificant.pub)
             })
           }
@@ -36,8 +36,8 @@
       if (!certificants) return console.log("No certificant found.")
 
       const expiry = opt.expiry && (typeof opt.expiry === 'number' || typeof opt.expiry === 'string') ? parseFloat(opt.expiry) : null
-      const readPolicy = (policy || {}).read ? policy.read : null
-      const writePolicy = (policy || {}).write ? policy.write : typeof policy === 'string' || Array.isArray(policy) || policy["+"] || policy["#"] || policy["."] || policy["="] || policy["*"] || policy[">"] || policy["<"] ? policy : null
+      const readPolicy = (policy || {}).read || null
+      const writePolicy = (policy || {}).write || (typeof policy === 'string' || Array.isArray(policy) || policy['+'] || policy['#'] || policy['.'] || policy['='] || policy['*'] || policy['>'] || policy['<'] ? policy : null)
       // The "blacklist" feature is now renamed to "block". Why ? BECAUSE BLACK LIVES MATTER!
       // We can now use 3 keys: block, blacklist, ban
       const block = (opt || {}).block || (opt || {}).blacklist || (opt || {}).ban || {}

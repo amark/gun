@@ -26,10 +26,7 @@ gun = GUN(), user = gun.user().recall({sessionStorage: true});
 
 $('#sign').on('submit', login);
 $('#up').on('click', () => { user.create($('#alias').val(), $('#pass').val(), login) });
-function login(eve){
-  eve.preventDefault();
-  user.auth($('#alias').val(), $('#pass').val());
-};
+function login(eve){ user.auth($('#alias').val(), $('#pass').val()) };
 
 gun.on('auth', () => { $('#sign').hide(), user.get('said').map().on(show) });
 function show(data, id){
@@ -37,9 +34,10 @@ function show(data, id){
 };
 
 $('#said').on('submit', (eve) => {
-  eve.preventDefault();
   if(!user.is){ return }
   user.get('said').set($('#say').val());
   $('#say').val("");
 });
+
+$(window).on('submit', eve => eve.preventDefault());
 </script>

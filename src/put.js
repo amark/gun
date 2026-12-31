@@ -43,16 +43,44 @@ Gun.chain.put = function(data, cb, as){ // I rewrote it :)
 			var id = as.seen.length;
 			(as.wait || (as.wait = {}))[id] = '';
 			tmp = (cat.ref = (g? d : k? at.ref.get(k) : at.ref))._;
-			(tmp = (d && (d._||'')['#']) || tmp.soul || tmp.link)? resolve({soul: tmp}) : cat.ref.get(resolve, {run: as.run, /*hatch: 0,*/ v2020:1, out:{get:{'.':' '}}}); // TODO: BUG! This should be resolve ONLY soul to prevent full data from being loaded. // Fixed now?
+			if(!g && k && at.link['#'] && at.ref._.soul !== at.link['#'] && at.ref._.link !== at.link['#']){
+				cat.ref = root.$.get(at.link['#']).get(k);
+				tmp = cat.ref._;
+			}
+			if(tmp = (d && (d._||'')['#']) || tmp.soul || tmp.link){
+				stun(as, cat.ref);
+				got({soul: tmp});
+			} else if(g){
+				cat.ref.get(got, {run: as.run, /*hatch: 0,*/ v2020:1, out:{get:{'.':' '}}});
+			} else if(at.fresh){
+				cat.fresh = 1;
+				stun(as, cat.ref);
+				got({soul: at.link['#'] + '/' + k});
+			} else if(k && !at.link['#']){
+				(at.wait || (at.wait = [])).push(function kid(){
+					var ref, l;
+					if(at.fresh){
+						cat.fresh = 1;
+						stun(as, cat.ref);
+						got({soul: at.link['#'] + '/' + k});
+						return;
+					}
+					cat.ref = ref = root.$.get(at.link['#']).get(k);
+					stun(as, ref);
+					(l = ref._.link)? got({soul: l}) : ref.get(got, {run: as.run, /*hatch: 0,*/ v2020:1, out:{get:{'.':' '}}});
+				});
+			} else {
+				cat.ref.get(got, {run: as.run, /*hatch: 0,*/ v2020:1, out:{get:{'.':' '}}}); // TODO: BUG! This should be got ONLY soul to prevent full data from being loaded. // Fixed now?
+			}
 			//setTimeout(function(){ if(F){ return } console.log("I HAVE NOT BEEN CALLED!", path, id, cat.ref._.id, k) }, 9000); var F; // MAKE SURE TO ADD F = 1 below!
-			function resolve(msg, eve){
+			function got(msg, eve){
 				var end = cat.link['#'];
 				if(eve){ eve.off(); eve.rid(msg) } // TODO: Too early! Check all peers ack not found.
-				// TODO: BUG maybe? Make sure this does not pick up a link change wipe, that it uses the changign link instead.
+				// TODO: BUG maybe? Make sure this does not pick up a link change wipe, that it uses the changing link instead.
 				var soul = end || msg.soul || (tmp = (msg.$$||msg.$)._||'').soul || tmp.link || ((tmp = tmp.put||'')._||'')['#'] || tmp['#'] || (((tmp = msg.put||'') && msg.$$)? tmp['#'] : (tmp['=']||tmp[':']||'')['#']);
 				!end && stun(as, msg.$);
 				if(!soul && !at.link['#']){ // check soul link above us
-					(at.wait || (at.wait = [])).push(function(){ resolve(msg, eve) }) // wait
+					(at.wait || (at.wait = [])).push(function(){ got(msg, eve) }) // wait
 					return;
 				}
 				if(!soul){
@@ -62,9 +90,10 @@ Gun.chain.put = function(data, cb, as){ // I rewrote it :)
 						soul.push(at.get);
 					});
 					soul = soul.reverse().join('/');
+					cat.fresh = 1;
 				}
 				cat.link['#'] = soul;
-				!g && (((as.graph || (as.graph = {}))[soul] = (cat.node || (cat.node = {_:{}})))._['#'] = soul);
+				!g && (((as.graph || (as.graph = Object.create(null)))[soul] = (cat.node || (cat.node = {_:{}})))._['#'] = soul);
 				delete as.wait[id];
 				cat.wait && setTimeout.each(cat.wait, function(cb){ cb && cb() });
 				as.ran(as);

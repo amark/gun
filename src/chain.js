@@ -26,15 +26,18 @@ function output(msg){
 			return;
 		}*/
 		if(root.pass){ root.pass[at.id] = at; } // will this make for buggy behavior elsewhere?
-		if(at.lex){ Object.keys(at.lex).forEach(function(k){ tmp[k] = at.lex[k] }, tmp = msg.get = msg.get || {}) }
+		if(at.lex){
+			tmp = Object.assign(Object.create(null), msg.get, at.lex);
+			get = msg.get = tmp;
+		}
 		if(get['#'] || at.soul){
 			get['#'] = get['#'] || at.soul;
 			//root.graph[get['#']] = root.graph[get['#']] || {_:{'#':get['#'],'>':{}}};
 			msg['#'] || (msg['#'] = text_rand(9)); // A3120 ?
 			back = (root.$.get(get['#'])._);
 			if(!(get = get['.'])){ // soul
-				tmp = back.ask && back.ask['']; // check if we have already asked for the full node
-				(back.ask || (back.ask = {}))[''] = back; // add a flag that we are now.
+				tmp = (tmp = back.ask) && (tmp = tmp['']) && obj_has(back.ask, '') && tmp; // check if we have already asked for the full node
+				(back.ask || (back.ask = Object.create(null)))[''] = back; // add a flag that we are now.
 				if(u !== back.put){ // if we already have data,
 					back.on('in', back); // send what is cached down the chain
 					if(tmp){ return } // and don't ask for it again.
@@ -42,8 +45,8 @@ function output(msg){
 				msg.$ = back.$;
 			} else
 			if(obj_has(back.put, get)){ // TODO: support #LEX !
-				tmp = back.ask && back.ask[get];
-				(back.ask || (back.ask = {}))[get] = back.$.get(get)._;
+				tmp = (tmp = back.ask) && (tmp = tmp[get]) && obj_has(back.ask, get) && tmp;
+				(back.ask || (back.ask = Object.create(null)))[get] = back.$.get(get)._;
 				back.on('in', {get: get, put: {'#': back.soul, '.': get, ':': back.put[get], '>': state_is(root.graph[back.soul], get)}});
 				if(tmp){ return }
 			}
@@ -81,16 +84,16 @@ function output(msg){
 		if(get['.']){
 			if(at.get){
 				msg = {get: {'.': at.get}, $: at.$};
-				(back.ask || (back.ask = {}))[at.get] = msg.$._; // TODO: PERFORMANCE? More elegant way?
+				(back.ask || (back.ask = Object.create(null)))[at.get] = msg.$._; // TODO: PERFORMANCE? More elegant way?
 				return back.on('out', msg);
 			}
 			msg = {get: at.lex? msg.get : {}, $: at.$};
 			return back.on('out', msg);
 		}
-		(at.ask || (at.ask = {}))[''] = at;	 //at.ack = at.ack || -1;
+		(at.ask || (at.ask = Object.create(null)))[''] = at;	 //at.ack = at.ack || -1;
 		if(at.get){
 			get['.'] = at.get;
-			(back.ask || (back.ask = {}))[at.get] = msg.$._; // TODO: PERFORMANCE? More elegant way?
+			(back.ask || (back.ask = Object.create(null)))[at.get] = msg.$._; // TODO: PERFORMANCE? More elegant way?
 			return back.on('out', msg);
 		}
 	}
@@ -98,7 +101,7 @@ function output(msg){
 }; Gun.on.out = output;
 
 function input(msg, cat){ cat = cat || this.as; // TODO: V8 may not be able to optimize functions with different parameter calls, so try to do benchmark to see if there is any actual difference.
-	var root = cat.root, gun = msg.$ || (msg.$ = cat.$), at = (gun||'')._ || empty, tmp = msg.put||'', soul = tmp['#'], key = tmp['.'], change = (u !== tmp['='])? tmp['='] : tmp[':'], state = tmp['>'] || -Infinity, sat; // eve = event, at = data at, cat = chain at, sat = sub at (children chains).
+	var root = cat.root, gun = msg.$ || (msg.$ = cat.$), at = (gun||'')._ || no, tmp = msg.put||'', soul = tmp['#'], key = tmp['.'], change = (u !== tmp['='])? tmp['='] : tmp[':'], state = tmp['>'] || -Infinity, sat, cur; // eve = event, at = data at, cat = chain at, sat = sub at (children chains).
 	if(u !== msg.put && (u === tmp['#'] || u === tmp['.'] || (u === tmp[':'] && u === tmp['=']) || u === tmp['>'])){ // convert from old format
 		if(!valid(tmp)){
 			if(!(soul = ((tmp||'')._||'')['#'])){ console.log("chain not yet supported for", tmp, '...', msg, cat); return; }
@@ -114,7 +117,7 @@ function input(msg, cat){ cat = cat || this.as; // TODO: V8 may not be able to o
 	if((msg.seen||'')[cat.id]){ return } (msg.seen || (msg.seen = function(){}))[cat.id] = cat; // help stop some infinite loops
 
 	if(cat !== at){ // don't worry about this when first understanding the code, it handles changing contexts on a message. A soul chain will never have a different context.
-		Object.keys(msg).forEach(function(k){ tmp[k] = msg[k] }, tmp = {}); // make copy of message
+		tmp = Object.assign(Object.create(null), msg); // make copy of message
 		tmp.get = cat.get || tmp.get;
 		if(!cat.soul && !cat.has){ // if we do not recognize the chain type
 			tmp.$$$ = tmp.$$$ || cat.$; // make a reference to wherever it came from.
@@ -127,10 +130,10 @@ function input(msg, cat){ cat = cat || this.as; // TODO: V8 may not be able to o
 	}
 	unlink(msg, cat);
 
-	if(((cat.soul/* && (cat.ask||'')['']*/) || msg.$$) && state >= state_is(root.graph[soul], key)){ // The root has an in-memory cache of the graph, but if our peer has asked for the data then we want a per deduplicated chain copy of the data that might have local edits on it.
+	if(((cat.soul/* && (cat.ask||'')['']*/) || msg.$$) && state >= (cur = state_is(root.graph[soul], key))){ // The root has an in-memory cache of the graph, but if our peer has asked for the data then we want a per deduplicated chain copy of the data that might have local edits on it.
 		(tmp = root.$.get(soul)._).put = state_ify(tmp.put, key, state, change, soul);
 	}
-	if(!at.soul /*&& (at.ask||'')['']*/ && state >= state_is(root.graph[soul], key) && (sat = (root.$.get(soul)._.next||'')[key])){ // Same as above here, but for other types of chains. // TODO: Improve perf by preventing echoes recaching.
+	if(!at.soul /*&& (at.ask||'')['']*/ && state >= (u === cur ? state_is(root.graph[soul], key) : cur) && (sat = (root.$.get(soul)._.next||no)[key])){ // Same as above here, but for other types of chains. // TODO: Improve perf by preventing echoes recaching.
 		sat.put = change; // update cache
 		if('string' == typeof (tmp = valid(change))){
 			sat.put = root.$.get(tmp)._.put || change; // share same cache as what we're linked to.
@@ -145,7 +148,7 @@ function input(msg, cat){ cat = cat || this.as; // TODO: V8 may not be able to o
 	if(((msg.$$||'')._||at).soul){ // comments are linear, but this line of code is non-linear, so if I were to comment what it does, you'd have to read 42 other comments first... but you can't read any of those comments until you first read this comment. What!? // shouldn't this match link's check?
 		// is there cases where it is a $$ that we do NOT want to do the following? 
 		if((sat = cat.next) && (sat = sat[key])){ // TODO: possible trick? Maybe have `ionmap` code set a sat? // TODO: Maybe we should do `cat.ask` instead? I guess does not matter.
-			tmp = {}; Object.keys(msg).forEach(function(k){ tmp[k] = msg[k] });
+			tmp = Object.assign(Object.create(null), msg);
 			tmp.$ = (msg.$$||msg.$).get(tmp.get = key); delete tmp.$$; delete tmp.$$$;
 			sat.on('in', tmp);
 		}
@@ -204,7 +207,7 @@ function unlink(msg, cat){ // ugh, so much code for seemingly edge case behavior
 			if(!(sat = cat.next[get])){ return }
 			//if(cat.has && u === sat.put && !(root.pass||'')[sat.id]){ return } // if we are already unlinked, do not call again, unless edge case. // TODO: BUG! This line should be deleted for "unlink deeply nested".
 			if(link){ delete (root.$.get(link).get(get)._.echo||'')[sat.id] }
-			sat.on('in', {get: get, put: u, $: sat.$}); // TODO: BUG? Add recursive seen check?
+			sat.on('in', msg['@'] ? {get: get, put: u, $: sat.$, '@': msg['@']} : {get: get, put: u, $: sat.$}); // TODO: BUG? Add recursive seen check?
 		},0,99);
 		return;
 	}
@@ -248,6 +251,6 @@ function ack(msg, ev){
 	return; // eom
 }
 
-var empty = {}, u, text_rand = String.random, valid = Gun.valid, obj_has = function(o, k){ return o && Object.prototype.hasOwnProperty.call(o, k) }, state = Gun.state, state_is = state.is, state_ify = state.ify;
+var no = Object.create(null), u, text_rand = String.random, valid = Gun.valid, obj_has = Object.has, state = Gun.state, state_is = state.is, state_ify = state.ify;
 	
 }());

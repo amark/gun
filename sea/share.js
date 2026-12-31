@@ -1,11 +1,12 @@
 ;(function(){
 
-    var User = require('./user'), SEA = User.SEA, Gun = User.GUN, noop = function(){};
+    var User = require('./user'), SEA = User.SEA, Gun = User.GUN, get = require('./shim').get, noop = function(){};
     User.prototype.pair = function(){
       var user = this, proxy; // undeprecated, hiding with proxies.
       try{ proxy = new Proxy({DANGER:'\u2620'}, {get: function(t,p,r){
-        if(!user.is || !(user._||'').sea){ return }
-        return user._.sea[p];
+        var sea;
+        if(!get(user, 'is') || !(sea = get(get(user, '_'), 'sea'))){ return }
+        return get(sea, p);
       }})}catch(e){}
       return proxy;
     }

@@ -16,7 +16,7 @@ Gun.chain.back = function(n, opt){ var tmp;
 	if(n instanceof Array){
 		var i = 0, l = n.length, tmp = at;
 		for(i; i < l; i++){
-			tmp = (tmp||empty)[n[i]];
+			tmp = (tmp||no)[n[i]];
 		}
 		if(u !== tmp){
 			return opt? gun : tmp;
@@ -37,6 +37,6 @@ Gun.chain.back = function(n, opt){ var tmp;
 	}
 	return this;
 }
-var empty = {}, u;
+var no = Object.create(null), u;
 	
 }());

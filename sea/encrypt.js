@@ -10,6 +10,9 @@
       opt = opt || {};
       var key = (pair||opt).epriv || pair;
       if(u === data){ throw '`undefined` not allowed.' }
+      if(SEA.encrypt.pq && pair && 'object' === typeof pair && (shim.get(pair, 'kpub') || (shim.get(pair, 'c') && shim.get(pair, 'kct') && shim.get(pair, 'k'))) && false !== shim.get(opt, 'pq')){
+        return await SEA.encrypt.pq(data, pair, cb, opt);
+      }
       if(!key){
         if(!SEA.I){ throw 'No encryption key.' }
         pair = await SEA.I(null, {what: data, how: 'encrypt', why: opt.why});

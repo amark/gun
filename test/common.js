@@ -87,7 +87,7 @@ describe('Gun', function(){
 					})
 				});
 				function next(){
-					JSON.parseAsync('{"webRTCsdp":"v=0\r\no=-"}', function(err,data){
+					JSON.parseAsync('{"webRTCsdp":"v=0\\r\\no=-"}', function(err,data){
 						var o = {webRTCsdp: 'v=0\r\no=-'};
 						expect(data).to.be.eql(o);
 						JSON.stringifyAsync(o, function(err,t){
@@ -119,6 +119,198 @@ describe('Gun', function(){
 						})
 					})
 				});
+			});
+
+			it('stringify serializes toJSON results like JSON.stringify', function(done){
+				var obj = {
+					arr: [{toJSON: function(){ return false }}, undefined, , function(){}, Symbol('skip')],
+					empty: {toJSON: function(){ return '' }},
+					nested: {toJSON: function(){ return {x: [1, 2]} }},
+					nil: {toJSON: function(){ return null }},
+					quoted: {toJSON: function(){ return 'a"b\nc' }},
+					skip: {toJSON: function(){ return undefined }},
+					when: new Date(0),
+					zero: {toJSON: function(){ return 0 }}
+				};
+				JSON.stringifyAsync(obj, function(err, text){
+					if(err){ return done(err); }
+					try{
+						expect(JSON.parse(text)).to.be.eql(JSON.parse(JSON.stringify(obj)));
+					}catch(e){ return done(e); }
+					done();
+				});
+			});
+
+			// yson bug found thanks to @SEBK4C for finding
+			it('preserves key names across slice yields', function(done){
+				var obj = {
+					alpha: {':': {'#': 'pub/123'}, '>': {state: 1700000000000}},
+					'quoted"key': {'back\\slash': 'ok', flag: true, empty: null, num: 42.5},
+					nested: {deep: {keyName: 'value-one', anotherKey: 'value-two'}}
+				};
+				var text = JSON.stringify(obj);
+				var sizes = [3, 5, 7, 11, 13];
+				var i = 0;
+				(function next(){
+					if(i >= sizes.length){
+						var big = {};
+						for(var k = 0; k < 600; k++){
+							big['key_' + k + '_alpha_beta'] = 'payload_' + k + '_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+						}
+						var bigText = JSON.stringify(big);
+						expect(bigText.length).to.be.above(32768);
+						return JSON.parseAsync(bigText, function(err, data){
+							expect(err).to.not.be.ok();
+							expect(data).to.be.eql(big);
+							expect('undefined' in data).to.be(false);
+							done();
+						});
+					}
+					var M = sizes[i++];
+					JSON.parseAsync(text, function(err, data){
+						expect(err).to.not.be.ok();
+						expect(data).to.be.eql(obj);
+						next();
+					}, null, M);
+				}());
+			});
+
+			it('yson.parseAsync handles malformed inputs and commas inside strings without crashing', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				var samples = [
+					{ input: '{"a":"hello, world","b":1}', ok: true, expectVal: { a: 'hello, world', b: 1 } },
+					{ input: '["a,b","c"]', ok: true, expectVal: ['a,b', 'c'] },
+					{ input: '[{"a":0},"with, comma"]', ok: true, expectVal: [{ a: 0 }, 'with, comma'] },
+					{ input: '[[false],"x}y"]', ok: true, expectVal: [[false], 'x}y'] },
+					{ input: '{"a":"unterminated', ok: false },
+					{ input: '{"a":"', ok: false },
+					{ input: '{"a":1', ok: false },
+					{ input: '[1,2', ok: false },
+					{ input: '[1}' },
+					{ input: '{"a":1]' },
+					{ input: '"\u001fc\\end' },
+					{ input: '{"a":"\\xbad"}' },
+					{ input: '}}]]garbage' },
+					{ input: '["a" "b"]' }, { input: '["a""b"]' }, { input: '["a"{}]' }, { input: '[{}{}]' },
+					{ input: '{"a"}' }, { input: '{"a" "b":1}' }, { input: '{"a":1 "b"}' }, { input: '{"a":1:2}' },
+					{ input: '}{}' }, { input: ']{}' }, { input: 'x{}' }, { input: '1[]' }, { input: '{}}' }, { input: '[]]' }
+				];
+				var i = 0;
+				function next(){
+					if(i >= samples.length){ return done(); }
+					var s = samples[i++];
+					var settled = false;
+					var to = setTimeout(function(){
+						if(!settled){ settled = true; done(new Error('yson.parseAsync timeout on: ' + s.input)); }
+					}, 500);
+					JSON.parseAsync(s.input, function(err, val){
+						if(settled){ return }
+						settled = true;
+						clearTimeout(to);
+						try{
+							if(true === s.ok){
+								expect(err).to.not.be.ok();
+								expect(val).to.eql(s.expectVal);
+							} else if(false === s.ok){
+								expect(err).to.be.ok();
+							}
+							next();
+						}catch(e){
+							done(e);
+						}
+					});
+				}
+				next();
+			});
+
+			it('yson.parseAsync does not pollute Object.prototype on __proto__ keys', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				JSON.parseAsync('{"__proto__":{"polluted":true}}', function(err, data){
+					expect(err).to.not.be.ok();
+					expect(({}).polluted).to.be(undefined);
+					expect(Object.getPrototypeOf(data)).to.be(Object.prototype);
+					done();
+				});
+			});
+
+			it('yson.parseAsync matches JSON.parse on valid JSON across slice yields', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				var list = [
+					'{}', '[]', ' { } ', ' [ ] ', '[[],[]]', '[{},{}]', '[ "a" , "b" ]', '[1 , "b" , {} , [ ] , null]',
+					'{"a" : 1 , "b" : "c"}', '{ "a" : { "b" : [ 1 , { } ] } , "c" : [ ] }', '{"":"","a":{"":[""]}}',
+					'\n{\n\t"a": [\n\t\t1,\n\t\t"b"\n\t]\n}\n', '"a"', '1', 'null', '["{","}","[","]",",",":","\\""]'
+				];
+				var todo = [];
+				list.forEach(function(text){
+					[undefined, 1, 3].forEach(function(M){ todo.push([text, M]) });
+				});
+				(function next(){
+					var job = todo.shift();
+					if(!job){ return done() }
+					JSON.parseAsync(job[0], function(err, data){
+						try{
+							expect(err).to.not.be.ok();
+							expect(data).to.eql(JSON.parse(job[0]));
+							next();
+						}catch(e){ done(e) }
+					}, null, job[1]);
+				}());
+			});
+
+			it('yson.parseAsync fuzz matches JSON.parse across nested objects, arrays, escapes, and small slice yields', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				this.timeout(9000);
+				var seed = 1;
+				function rnd(){ seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+				function rkey(){
+					var ks = ['#', '>', ':', 'name', 'p' + Math.floor(rnd() * 1e4), 'a"b', 'k\\e', 'ü', ''];
+					return ks[Math.floor(rnd() * ks.length)];
+				}
+				function rval(d){
+					var r = rnd();
+					if(d > 3 || r < 0.3){
+						var vs = [1795043866633.1072, -2, 0, 'str', 'with, comma', 'x}y', 'a]b', 'a[b', true, false, null, ''];
+						return vs[Math.floor(rnd() * vs.length)];
+					}
+					if(r < 0.45){
+						var arr = [], n = Math.floor(rnd() * 4);
+						for(var ai = 0; ai < n; ai++){ arr.push(rval(d + 1)); }
+						return arr;
+					}
+					var o = {}, m = Math.floor(rnd() * 6);
+					for(var oi = 0; oi < m; oi++){ o[rkey() + oi] = rval(d + 1); }
+					return o;
+				}
+				var cases = [
+					'[]',
+					'{}',
+					'[[]]',
+					'[[[]],[],[1,[2,[3]]]]',
+					'[{"a":0},"with, comma"]',
+					'[[false],"x}y"]',
+					'{"":{"":[1,{"":"x,y"}]}}'
+				];
+				for(var c = 0; c < 150; c++){
+					var obj = (c % 6 === 0) ? rval(0) : { root: rval(0), ':': { '#': 'p' + c }, '>': 1795043866633.1 + c };
+					cases.push(JSON.stringify(obj));
+				}
+				var sizes = [3, 5, 7, 11, 13];
+				var ci = 0, si = 0;
+				(function next(){
+					if(ci >= cases.length){ return done(); }
+					var text = cases[ci], M = sizes[si++];
+					if(si >= sizes.length){ si = 0; ci++; }
+					JSON.parseAsync(text, function(err, got){
+						try{
+							var want = JSON.parse(text);
+							expect(err).to.not.be.ok();
+							expect(JSON.stringify(got)).to.be(JSON.stringify(want));
+							next();
+						}catch(e){
+							done(new Error('YSON fuzz mismatch M=' + M + ' text=' + text.slice(0, 120) + ': ' + e.message));
+						}
+					}, null, M);
+				}());
 			});
 		});
 
@@ -3814,6 +4006,163 @@ describe('Gun', function(){
 					},50);
 				});
 			},100)
+		});
+
+		it('bad key isolation: returns err ack to local and remote sender while forwarding/saving healthy keys', function(done){
+			var gun = Gun({ radisk: false, localStorage: false, multicast: false, axe: false, peers: [], WebSocket: function(){} });
+			var root = gun._;
+			var mesh = root.opt.mesh;
+			var localId = 'test_bad_local_' + (+new Date);
+			var localAllBadId = 'test_bad_local_all_' + (+new Date);
+			var wireId = 'test_bad_wire_' + (+new Date);
+			var wireAllBadId = 'test_bad_wire_all_' + (+new Date);
+			var localAcks = [];
+			var putItems = {};
+			var sentA = [];
+			var sentC = [];
+
+			function collect(arr){
+				return function(raw){
+					var p = JSON.parse(raw);
+					if(p instanceof Array){ p.forEach(function(m){ arr.push(m); }); }
+					else { arr.push(p); }
+				};
+			}
+
+			var peerA = { id: 'peerA', wire: { send: collect(sentA) } };
+			var peerC = { id: 'peerC', wire: { send: collect(sentC) } };
+			mesh.hi(peerA);
+			mesh.hi(peerC);
+
+			root.on('put', function(msg){
+				this.to.next(msg);
+				if(!msg || !msg.put || !msg.put['#']){ return }
+				putItems[msg.put['#'] + '.' + msg.put['.']] = msg.put[':'];
+				var aid = msg['#'];
+				setTimeout(function(){
+					root.on('in', { '@': aid, ok: 1 });
+				}, 5);
+			});
+
+			root.on('in', function(msg){
+				if(msg && (msg['@'] === localId || msg['@'] === localAllBadId)){
+					localAcks.push(msg);
+				}
+				this.to.next(msg);
+			});
+
+			var now = Gun.state();
+			// 1) Local mixed put (4 bad items + 3 healthy keys)
+			root.on('in', {
+				'#': localId,
+				put: {
+					node_a: {
+						_: { '#': 'node_a', '>': { good_before: now, bad_val: now, good_after: now } },
+						good_before: 'ok1',
+						bad_nostate: 'should_skip_nostate',
+						bad_val: [1, 2, 3],
+						good_after: 'ok2'
+					},
+					bad_only: {
+						_: { '#': 'bad_only', '>': {} },
+						x: 'nostate'
+					},
+					bad_node: null,
+					node_b: {
+						_: { '#': 'node_b', '>': { healthy: now } },
+						healthy: 'still_saved'
+					}
+				}
+			});
+			// 2) Remote peerA mixed put (4 bad items + 3 healthy keys)
+			mesh.hear(JSON.stringify({
+				'#': wireId,
+				put: {
+					r_node_a: {
+						_: { '#': 'r_node_a', '>': { good_before: now, bad_val: now, good_after: now } },
+						good_before: 'rok1',
+						bad_nostate: 'r_skip',
+						bad_val: [4, 5],
+						good_after: 'rok2'
+					},
+					r_bad_only: {
+						_: { '#': 'r_bad_only', '>': {} },
+						x: 'r_nostate'
+					},
+					r_bad_node: null,
+					r_node_b: {
+						_: { '#': 'r_node_b', '>': { healthy: now } },
+						healthy: 'r_saved'
+					}
+				}
+			}), peerA);
+			// 3) Remote peerA all-bad put
+			mesh.hear(JSON.stringify({ '#': wireAllBadId, put: { only_bad: null } }), peerA);
+			// 4) Local all-bad put
+			root.on('in', { '#': localAllBadId, put: { only_bad_local: null } });
+
+			setTimeout(function(){
+				try{
+					function filterMsg(list, pred){
+						var out = [];
+						for(var i = 0; i < list.length; i++){ if(pred(list[i])){ out.push(list[i]); } }
+						return out;
+					}
+					// Local sender got exactly 1 err ack per bad message (no flooding) + ok ack from storage for localId
+					expect(filterMsg(localAcks, function(m){ return m['@'] === localId && m.err; }).length).to.be(1);
+					expect(filterMsg(localAcks, function(m){ return m['@'] === localId && m.ok; }).length).to.be(1);
+					expect(filterMsg(localAcks, function(m){ return m['@'] === localAllBadId && m.err; }).length).to.be(1);
+					// Storage & graph saved only healthy keys/nodes
+					expect(putItems['node_a.good_before']).to.be('ok1');
+					expect(putItems['node_a.good_after']).to.be('ok2');
+					expect(putItems['node_b.healthy']).to.be('still_saved');
+					expect(putItems['node_a.bad_nostate']).to.be(undefined);
+					expect(putItems['node_a.bad_val']).to.be(undefined);
+					expect(putItems['r_node_a.good_before']).to.be('rok1');
+					expect(putItems['r_node_a.good_after']).to.be('rok2');
+					expect(putItems['r_node_b.healthy']).to.be('r_saved');
+					expect(putItems['r_node_a.bad_nostate']).to.be(undefined);
+					expect(putItems['r_node_a.bad_val']).to.be(undefined);
+					expect(root.graph.bad_node).to.be(undefined);
+					expect(root.graph.bad_only).to.be(undefined);
+					expect(root.graph.r_bad_node).to.be(undefined);
+					expect(root.graph.r_bad_only).to.be(undefined);
+					expect(root.graph.node_a.good_after).to.be('ok2');
+					expect(root.graph.node_b.healthy).to.be('still_saved');
+					expect(root.graph.r_node_a.good_after).to.be('rok2');
+					expect(root.graph.r_node_b.healthy).to.be('r_saved');
+					// Remote sender peerA got exactly 1 err ack for wireId and wireAllBadId, and NOT its own wire1 put echoed back
+					expect(filterMsg(sentA, function(m){ return m['@'] === wireId && m.err; }).length).to.be(1);
+					expect(filterMsg(sentA, function(m){ return m['@'] === wireAllBadId && m.err; }).length).to.be(1);
+					expect(filterMsg(sentA, function(m){ return m['#'] === wireId && m.put; }).length).to.be(0);
+					// Other peerC received cleaned local1 & wire1 puts with ONLY healthy keys/nodes and NO bad keys/nodes/err acks/all-bad puts
+					var cLocal = filterMsg(sentC, function(m){ return m['#'] === localId && m.put; })[0];
+					var cWire = filterMsg(sentC, function(m){ return m['#'] === wireId && m.put; })[0];
+					expect(cLocal).to.be.ok();
+					expect(cLocal.put.node_a.good_before).to.be('ok1');
+					expect(cLocal.put.node_a.good_after).to.be('ok2');
+					expect(cLocal.put.node_a.bad_nostate).to.be(undefined);
+					expect(cLocal.put.node_a.bad_val).to.be(undefined);
+					expect(cLocal.put.node_a._['>'].bad_val).to.be(undefined);
+					expect((cLocal.put.bad_only || {}).x).to.be(undefined);
+					expect(cLocal.put.bad_node).to.be(undefined);
+					expect(cLocal.put.node_b.healthy).to.be('still_saved');
+					expect(cWire).to.be.ok();
+					expect(cWire.put.r_node_a.good_before).to.be('rok1');
+					expect(cWire.put.r_node_a.good_after).to.be('rok2');
+					expect(cWire.put.r_node_a.bad_nostate).to.be(undefined);
+					expect(cWire.put.r_node_a.bad_val).to.be(undefined);
+					expect(cWire.put.r_node_a._['>'].bad_val).to.be(undefined);
+					expect((cWire.put.r_bad_only || {}).x).to.be(undefined);
+					expect(cWire.put.r_bad_node).to.be(undefined);
+					expect(cWire.put.r_node_b.healthy).to.be('r_saved');
+					expect(filterMsg(sentC, function(m){ return m['#'] === localAllBadId || m['#'] === wireAllBadId; }).length).to.be(0);
+					expect(filterMsg(sentC, function(m){ return m['@'] === wireId || m['@'] === wireAllBadId; }).length).to.be(0);
+					done();
+				}catch(e){
+					done(e);
+				}
+			}, 120);
 		});
 
 		it('Multiple subscribes should trigger', function(done){
@@ -8208,6 +8557,59 @@ describe('Gun', function(){
 	});
 
 	describe('localStorage', function(){
+		it("issue #1377: ignores unsolicited wire puts while saving local root and nested puts", function(done){
+			var lsKey = 'lS1377_' + String.random(6), g, readSaved;
+			if(Gun.window && Gun.window.localStorage){
+				Gun.window.localStorage.removeItem(lsKey);
+				var prevTesting = Gun.TESTING;
+				Gun.TESTING = false;
+				try{
+					g = Gun({file: lsKey, peers: [], radisk: false, localStorage: true});
+				}finally{
+					Gun.TESTING = prevTesting;
+				}
+				readSaved = function(){ return JSON.parse(Gun.window.localStorage.getItem(lsKey) || '{}') };
+			} else {
+				var fs = require('fs'), path = require('path'), vm = require('vm');
+				var store = {};
+				var ls = {
+					getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null },
+					setItem: function(k, v){ store[k] = v },
+					removeItem: function(k){ delete store[k] }
+				};
+				var win = {localStorage: ls, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console};
+				win.window = win;
+				win.self = win;
+				vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../gun.js'), 'utf8'), win);
+				g = win.Gun({file: lsKey, peers: [], localStorage: true});
+				readSaved = function(){ return JSON.parse(store[lsKey] || '{}') };
+			}
+			g.get('myroot').put({a: 1, nested: {x: 42}});
+			g._.on('in', {
+				'#': 'unsolicited-spam-msg',
+				put: {'spam-soul': {_: {'#': 'spam-soul', '>': {spam: Date.now()}}, spam: 'junk'}}
+			});
+			var tries = 0;
+			(function checkSaved(){
+				var saved = readSaved();
+				if((!saved['myroot'] || !saved['myroot/nested']) && ++tries < 20){
+					setTimeout(checkSaved, 50);
+					return;
+				}
+				try{
+					expect(saved['myroot']).to.be.ok();
+					expect(saved['myroot/nested']).to.be.ok();
+					expect(saved['spam-soul']).to.be(undefined);
+					done();
+				}catch(e){
+					done(e);
+				}finally{
+					if(Gun.window && Gun.window.localStorage){
+						Gun.window.localStorage.removeItem(lsKey);
+					}
+				}
+			}());
+		});
 		it("err", function(done){
 			this.timeout(9000);
 			var localStorage = localStorage || {clear:function(){}};

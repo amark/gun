@@ -12,6 +12,7 @@
 
     // This creates Web Cryptography API compliant JWK for sign/verify purposes
     s.jwk = function(pub, d){  // d === priv
+      if('string' != typeof pub){ return {} }
       pub = pub.split('.');
       var x = pub[0], y = pub[1];
       var jwk = {kty: "EC", crv: "P-256", x: x, y: y, ext: true};

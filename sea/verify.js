@@ -4,27 +4,41 @@
     var shim = require('./shim');
     var S = require('./settings');
     var sha = require('./sha256');
-    var u;
+    var has = shim.has, get = shim.get, u;
 
     SEA.verify = SEA.verify || (async (data, pair, cb, opt) => { try {
       var json = await S.parse(data);
       if(false === pair){ // don't verify!
-        var raw = await S.parse(json.m);
+        var raw = (json && 'object' === typeof json && u !== json.m && has.call(json, 'm')) ? await S.parse(json.m) : u;
         if(cb){ try{ cb(raw) }catch(e){console.log(e)} }
         return raw;
       }
-      opt = opt || {};
+      opt = (opt && 'object' === typeof opt) ? opt : {};
+      var needPQ = !!(get(opt, 'pq') || (SEA.opt.pq && has.call(SEA.opt, 'pq')));
+      if(json && 'object' === typeof json && get(json, 'c')){
+        if(SEA.pq && SEA.pq.verify){ return await SEA.pq.verify(json, pair, cb, opt) }
+        throw "Unsupported SEA curve: " + get(json, 'c');
+      }
+      if(needPQ){ throw "Post-quantum signature required." }
       // SEA.I // verify is free! Requires no user permission.
-      var pub = pair.pub || pair;
+      var pub = ('string' === typeof pair) ? pair : get(pair, 'pub');
+      if(!json || 'object' !== typeof json || u === json.m || 'string' !== typeof json.s || !has.call(json, 'm') || !has.call(json, 's')){
+        if(SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
+          return await SEA.opt.fall_verify(data, pair, cb, opt);
+        }
+        if(cb){ try{ cb() }catch(e){console.log(e)} }
+        return;
+      }
       var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub) : await (shim.ossl || shim.subtle).importKey('jwk', S.jwk(pub), {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);
-      var hash = await sha(json.m);
+      if(!key){ throw "Invalid public key." }
       var buf, sig, check, tmp; try{
+        var hash = await sha(json.m);
         buf = shim.Buffer.from(json.s, opt.encode || 'base64'); // NEW DEFAULT!
         sig = new Uint8Array(buf);
         check = await (shim.ossl || shim.subtle).verify({name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
         if(!check){ throw "Signature did not match." }
       }catch(e){
-        if(SEA.opt.fallback){
+        if(SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
           return await SEA.opt.fall_verify(data, pair, cb, opt);
         }
       }
@@ -43,12 +57,18 @@
     module.exports = SEA.verify;
     // legacy & ossl memory leak mitigation:
 
-    var knownKeys = {};
+    var knownKeys = new Map();
     var keyForPair = SEA.opt.slow_leak = pair => {
-      if (knownKeys[pair]) return knownKeys[pair];
+      if ('string' !== typeof pair) return;
+      var hit = knownKeys.get(pair);
+      if (hit) return hit;
       var jwk = S.jwk(pair);
-      knownKeys[pair] = (shim.ossl || shim.subtle).importKey("jwk", jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ["verify"]);
-      return knownKeys[pair];
+      if (!jwk.x || !jwk.y) return;
+      if (knownKeys.size >= 64) knownKeys.clear();
+      var p = Promise.resolve().then(() => (shim.ossl || shim.subtle).importKey("jwk", jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ["verify"]));
+      knownKeys.set(pair, p);
+      p.catch(() => { if (knownKeys.get(pair) === p) knownKeys.delete(pair); });
+      return p;
     };
 
     var O = SEA.opt;
@@ -56,7 +76,10 @@
       if(f === SEA.opt.fallback){ throw "Signature did not match" } f = f || 1;
       var tmp = data||'';
       data = SEA.opt.unpack(data) || data;
-      var json = await S.parse(data), pub = pair.pub || pair, key = await SEA.opt.slow_leak(pub);
+      var json = await S.parse(data), pub = ('string' === typeof pair) ? pair : get(pair, 'pub');
+      if(!json || 'object' !== typeof json || u === json.m || 'string' !== typeof json.s || !has.call(json, 'm') || !has.call(json, 's')){ throw "Signature did not match." }
+      var key = await SEA.opt.slow_leak(pub);
+      if(!key){ throw "Invalid public key." }
       var hash = (f <= SEA.opt.fallback)? shim.Buffer.from(await shim.subtle.digest({name: 'SHA-256'}, new shim.TextEncoder().encode(await S.parse(json.m)))) : await sha(json.m); // this line is old bad buggy code but necessary for old compatibility.
       var buf; var sig; var check; try{
         buf = shim.Buffer.from(json.s, opt.encode || 'base64') // NEW DEFAULT!

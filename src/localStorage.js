@@ -1,33 +1,40 @@
 ;(function(){
 
-if(typeof Gun === 'undefined'){ return }
+var Gun = require('./root');
 
-var noop = function(){}, store, u;
-try{store = (Gun.window||noop).localStorage}catch(e){}
-if(!store){
-	Gun.log("Warning: No localStorage exists to persist data to!");
-	store = {setItem: function(k,v){this[k]=v}, removeItem: function(k){delete this[k]}, getItem: function(k){return this[k]}};
-}
-
-var parse = JSON.parseAsync || function(t,cb,r){ var u; try{ cb(u, JSON.parse(t,r)) }catch(e){ cb(e) } }
-var json = JSON.stringifyAsync || function(v,cb,r,s){ var u; try{ cb(u, JSON.stringify(v,r,s)) }catch(e){ cb(e) } }
+var noop = function(){}, no = Object.create(null), cache = Object.create(null), has = Object.prototype.hasOwnProperty, u;
 
 Gun.on('create', function lg(root){
 	this.to.next(root);
-	var opt = root.opt, graph = root.graph, acks = [], disk, to, size, stop;
+	var opt = root.opt, graph = root.graph, acks = [], disk, to, size, stop, lS, tmp;
 	if(false === opt.localStorage){ return }
+	try{lS = localStorage}catch(e){};
+	var store = ((tmp=opt.localStorage) && tmp.setItem && tmp) || lS || (Gun.window && (function(){ Gun.log("Warning: No localStorage exists to persist data to!"); return {setItem: function(k,v){this[k]=v}, removeItem: function(k){delete this[k]}, getItem: function(k){return this[k]}} }()));
+	if(!store){ return }
+	var parse = opt.parseAsync || JSON.parseAsync || function(t,cb,r){ var u; try{ cb(u, JSON.parse(t,r)) }catch(e){ cb(e) } }, json = opt.stringifyAsync || JSON.stringifyAsync || function(v,cb,r,s){ var u; try{ cb(u, JSON.stringify(v,r,s)) }catch(e){ cb(e) } };
+
 	opt.prefix = opt.file || 'gun/';
-	try{ disk = lg[opt.prefix] = lg[opt.prefix] || JSON.parse(size = store.getItem(opt.prefix)) || {}; // TODO: Perf! This will block, should we care, since limited to 5MB anyways?
-	}catch(e){ disk = lg[opt.prefix] = {}; }
+	try{
+		tmp = cache[opt.prefix];
+		if(!tmp){
+			tmp = Object.create(null);
+			var loaded = JSON.parse(size = store.getItem(opt.prefix));
+			if(loaded && 'object' == typeof loaded){
+				Object.keys(loaded).forEach(function(k){ tmp[k] = loaded[k] });
+			}
+			cache[opt.prefix] = tmp;
+		}
+		disk = tmp;
+	}catch(e){ disk = cache[opt.prefix] = Object.create(null); }
 	size = (size||'').length;
 
 	root.on('get', function(msg){
 		this.to.next(msg);
 		var lex = msg.get, soul, data, tmp, u;
-		if(!lex || !(soul = lex['#'])){ return }
+		if(!lex || 'string' != typeof (soul = lex['#'])){ return }
 		data = disk[soul] || u;
-		if(data && (tmp = lex['.']) && !Object.plain(tmp)){ // pluck!
-			data = Gun.state.ify({}, tmp, Gun.state.is(data, tmp), data[tmp], soul);
+		if(data && 'string' == typeof (tmp = lex['.'])){ // pluck!
+			data = (u !== data[tmp] && has.call(data, tmp)) ? Gun.state.ify({}, tmp, Gun.state.is(data, tmp), data[tmp], soul) : u;
 		}
 		//if(data){ (tmp = {})[soul] = data } // back into a graph.
 		//setTimeout(function(){
@@ -38,6 +45,7 @@ Gun.on('create', function lg(root){
 	root.on('put', function(msg){
 		this.to.next(msg); // remember to call next middleware adapter
 		var put = msg.put, soul = put['#'], key = put['.'], id = msg['#'], ok = msg.ok||'', tmp; // pull data off wire envelope
+		if (!(root.next || no)[soul]){ return } // fix https://github.com/amark/gun/issues/1377
 		disk[soul] = Gun.state.ify(disk[soul], key, put['>'], put[':'], soul); // merge into disk object
 		if(stop && size > (4999880)){ root.on('in', {'@': id, err: "localStorage max!"}); return; }
 		//if(!msg['@']){ acks.push(id) } // then ack any non-ack write. // TODO: use batch id.
