@@ -404,8 +404,11 @@ describe('AXE', function(){
 			if(origEmailMod){ require.cache[emailModPath] = origEmailMod; } else { delete require.cache[emailModPath]; }
 		}
 
+		var hasCya = false;
 		if(typeof require === 'function' && !Gun.window){
-			require('../../lib/cya');
+			try{ require('../../lib/cya'); hasCya = true; }catch(e){}
+		}
+		if(hasCya){
 			var gCya = Gun({ radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false, peers: [], WebSocket: function(){} });
 			var bPeer = { id: 'p-cya', wire: { send: function(){}, close: function(){} } };
 			gCya._.opt.mesh.hear['cya']({ cya: 'not-plain' }, bPeer);

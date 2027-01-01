@@ -1187,7 +1187,7 @@
 					}
 					// call:
 					if(root.pass){ if(root.pass[id+at.id]){ return } root.pass[id+at.id] = 1 }
-					if(opt.on){ opt.ok.call(at.$, data, at.get, msg, eve || any); return } // TODO: Also consider breaking `this` since a lot of people do `=>` these days and `.call(` has slower performance.
+					if(opt.on){ if((cat.soul || cat.has) && !('nix' in cat) && any.saw && msg && (msg.VIA || -1 === msg.g)){ return } any.saw = 1; opt.ok.call(at.$, data, at.get, msg, eve || any); return } // TODO: Also consider breaking `this` since a lot of people do `=>` these days and `.call(` has slower performance.
 					if(opt.v2020){ opt.ok(msg, eve || any); return }
 					msg = Object.assign(Object.create(null), msg); msg.put = data; // 2019 COMPATIBILITY! TODO: GET RID OF THIS!
 					opt.ok.call(opt.as, msg, eve || any); // is this the right
@@ -2083,6 +2083,7 @@
 				var url = peer.url.replace(/^http/, 'ws');
 				var wire = peer.wire = new opt.WebSocket(url);
 				wire.onclose = function(){
+					clearTimeout(peer.ping); peer.ping = 0;
 					wire.onclose = wire.onerror = wire.onopen = wire.onmessage = null;
 					if(peer.wire === wire){ peer.wire = null; }
 					reconnect(peer);
@@ -2092,11 +2093,12 @@
 					reconnect(peer);
 				};
 				wire.onopen = function(){
+					clearTimeout(peer.ping); peer.ping = 0;
 					delete peer.retry;
 					opt.mesh.hi(peer);
 				}
 				wire.onmessage = function(msg){
-					clearTimeout(peer.ping);
+					clearTimeout(peer.ping); peer.ping = 0;
 					if(!msg){ return }
 					opt.mesh.hear(msg.data || msg, peer);
 				};
@@ -2118,13 +2120,26 @@
 				}, wait);
 			}
 			var doc = (''+u !== typeof document) && document;
+			function drop(p, w){
+				clearTimeout(p.ping); p.ping = 0;
+				if(w){ w.onclose = w.onerror = w.onopen = w.onmessage = null; try{ w.close() }catch(e){} }
+				if(p.wire === w){ p.wire = null }
+				opt.mesh.bye(p);
+				delete p.retry; clearTimeout(p.defer); open(p);
+			}
+			function probe(p, w){
+				clearTimeout(p.ping);
+				p.ping = setTimeout(function(){ if(p.wire === w){ drop(p, w) } }, wait);
+				try{ opt.mesh.say({dam: '?', pid: root.opt.pid}, p) }catch(e){ drop(p, w) }
+			}
 			function wake(eve){
 				if(doc && doc.hidden){ return }
 				Object.keys(opt.peers || '').forEach(function(id){
 					var p = opt.peers[id], w = p && p.wire;
 					if(!p || !p.url){ return }
-					if(eve && eve.persisted && w){ return w.close() }
-					if(w && w.readyState < 2){ return 1 === w.readyState && (clearTimeout(p.ping), p.ping = setTimeout(function(){ w.close() }, wait), opt.mesh.say({dam: '?', pid: root.opt.pid}, p)) }
+					if(eve && eve.persisted && w){ return drop(p, w) }
+					if(w && 1 === w.readyState){ return probe(p, w) }
+					if(w && 0 === w.readyState){ return }
 					delete p.retry; clearTimeout(p.defer); open(p);
 				});
 			}

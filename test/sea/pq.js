@@ -1841,11 +1841,13 @@ describe('SEA P-384', function(){
       var r = await startRelay();
       var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gunpqu-leg-'));
       try{
-        var headSea = cp.execSync('git show HEAD:sea.js', {cwd: path.resolve(__dirname, '../..'), maxBuffer: 2 * 1024 * 1024});
+        var headSea = fs.readFileSync(path.resolve(__dirname, 'sea.old.js'));
         fs.writeFileSync(path.join(tmpDir, 'sea.js'), headSea);
         fs.symlinkSync(path.resolve(__dirname, '../../gun.js'), path.join(tmpDir, 'gun.js'));
         fs.symlinkSync(path.resolve(__dirname, '../../lib'), path.join(tmpDir, 'lib'));
-        fs.symlinkSync(path.resolve(__dirname, '../../node_modules'), path.join(tmpDir, 'node_modules'));
+        var nm = path.resolve(__dirname, '../../node_modules'); // npm sea.js needs @peculiar/webcrypto
+        if(!fs.existsSync(nm)){ try{ nm = require.resolve('@peculiar/webcrypto'); nm = nm.slice(0, nm.lastIndexOf('/node_modules/') + 13) }catch(e){} }
+        fs.symlinkSync(nm, path.join(tmpDir, 'node_modules'));
 
         var pA = mkPeer(r.url);
         await wait(250);

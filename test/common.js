@@ -938,20 +938,6 @@ describe('Gun', function(){
 				expect('string' == typeof Gun.valid({a:1})).to.be(false);
 				expect('string' == typeof Gun.valid(function(){})).to.be(false);
 			});
-			it.skip('is lex',function(){
-				expect(Gun.is.lex({'#': 'soul'})).to.eql({soul: 'soul'});
-				expect(Gun.is.lex({'.': 'field'})).to.eql({field: 'field'});
-				expect(Gun.is.lex({'=': 'value'})).to.eql({value: 'value'});
-				expect(Gun.is.lex({'>': 'state'})).to.eql({state: 'state'});
-				expect(Gun.is.lex({'#': {'=': 'soul'}})).to.eql({soul: {'=': 'soul'}});
-				expect(Gun.is.lex({'#': {'=': 'soul'}, '.': []})).to.be(false);
-				expect(Gun.is.lex({'#': {'=': 'soul'}, 'asdf': 'oye'})).to.be(false);
-				expect(Gun.is.lex()).to.be(false);
-				expect(Gun.is.lex('')).to.be(false);
-			});
-			it.skip('is lex ify',function(){
-				expect(Gun.is.lex.ify({'#': 'soul', '.': 'field', soul: 'foo', field: 'field', state: 0})).to.eql({'#': 'soul', '.': 'field', '>': 0});
-			});
 		});
 	});
 	describe('ify', function(){
@@ -1445,12 +1431,12 @@ describe('Gun', function(){
 			},9);
 		}
 
-		it.skip('gun chain separation', function(done){ // TODO: UNDO!
+		it('gun chain separation', function(done){
 			var gun = Gun();
 
-			var c1 = gun.put({hello: 'world'});
+			var c1 = gun.set({hello: 'world'});
 
-			var c2 = gun.put({hi: 'earth'});
+			var c2 = gun.set({hi: 'earth'});
 
 			c1.on(function(val){
 				expect(val.hi).to.not.be.ok();
@@ -1461,93 +1447,6 @@ describe('Gun', function(){
 				if(done.c){ return }
 				done(); done.c = 1;
 			});
-		});
-
-		describe.skip('timeywimey', function(){ // TODO: UNDO!
-
-			it('kitty', function(done){
-				var g1 = gun.put({hey: 'kitty'}).key('timeywimey/kitty');
-
-				var g2 = gun.get('timeywimey/kitty').on(function(val){
-					delete val._;
-					//console.log("kitty?", val);
-					expect(val.hey).to.be('kitty');
-					expect(val.hi).to.not.be.ok();
-					expect(val.hello).to.not.be.ok();
-					expect(val.foo).to.not.be.ok();
-					if(done.c){ return }
-					done(); done.c = 1;
-				});
-			});
-
-			it('kitty puppy', function(done){
-				var g3 = gun.put({hey: 'kitty'}).key('timeywimey/kitty/puppy');
-
-				var g4 = gun.put({hi: 'puppy'}).key('timeywimey/kitty/puppy');
-
-				var g5 = gun.get('timeywimey/kitty/puppy').on(function(val){
-					//delete val._;
-					//console.log("puppy?", val);
-					expect(val.hey).to.be('kitty');
-					expect(val.hi).to.be('puppy');
-					if(done.c){ return }
-					done(); done.c = 1;
-				});
-			});
-
-			it('hello', function(done){
-				gun.get('timeywimey/hello').on(function(val){
-					//delete val._;
-					//console.log("hello?", val);
-					expect(val.hello).to.be('world');
-					if(done.c){ return }
-					done(); done.c = 1;
-				});
-
-				gun.put({hello: 'world'}).key('timeywimey/hello');
-			});
-
-			it('hello foo', function(done){
-				gun.get('timeywimey/hello/foo').on(function(val){
-					//delete val._;
-					expect(val.hello).to.be('world');
-					if(val.foo){
-						expect(val.foo).to.be('bar');
-						if(done.c){ return }
-						done(); done.c = 1;
-					}
-				});
-
-				gun.put({hello: 'world'}).key('timeywimey/hello/foo');
-
-				gun.put({foo: 'bar'}).key('timeywimey/hello/foo');
-			});
-
-			it('all', function(done){
-				gun.put({hey: 'kitty'}).key('timeywimey/all');
-
-				gun.put({hi: 'puppy'}).key('timeywimey/all');
-
-				gun.get('timeywimey/all').on(function(val){
-					// console.log('all', done.c, val);
-					expect(val.hey).to.be('kitty');
-					expect(val.hi).to.be('puppy');
-					if(val.hello){
-						expect(val.hello).to.be('world');
-						done.hello = true;
-					}
-					if(val.foo){
-						expect(val.foo).to.be('bar');
-						if(done.c || !done.hello){ return }
-						done(); done.c = 1;
-					}
-				});
-
-				gun.put({hello: 'world'}).key('timeywimey/all');
-
-				gun.put({foo: 'bar'}).key('timeywimey/all');
-			});
-
 		});
 
 		describe('predictable souls', function(){
@@ -4876,7 +4775,7 @@ describe('Gun', function(){
 		});
 		//return;
 
-		it.skip('do not refire', function(done){ // for Wasis @yokowasis ! Thanks for finding.
+		it('do not refire', function(done){ // for Wasis @yokowasis ! Thanks for finding.
 			var gun = Gun();
 
 			for (i=0;i<=100;i++) {
@@ -6249,17 +6148,6 @@ describe('Gun', function(){
 			});
 		});
 
-		it.skip('put gun node', function(done){
-			var mark = gun.put({age: 23, name: "Mark Nadal"});
-			var timber = gun.put({age: 3, name: "Timber Nadal"});
-			mark.path('boss').put(timber, function(err){
-				expect(err).to.not.be.ok();
-			});
-			mark.path('boss.name').once(function(val){
-				expect(val).to.be("timber Nadal");
-			});
-		});
-
 		it('put val', function(done){
 			gun.put({hello: "world"}).once(function(val){
 				expect(val.hello).to.be('world');
@@ -6885,107 +6773,6 @@ describe('Gun', function(){
 			})
 		});
 
-		it.skip('key soul', function(done){ // TODO: Deprecated? Maybe.
-			var gun = Gun();
-			gun.key('me', function(err, ok){
-				expect(err).to.not.be.ok();
-				var keynode = gun.back(-1)._.graph['me'];
-				var c = soulnode(gun, keynode), soul = c[0];
-				expect(c.length).to.be(1);
-
-				expect(soul).to.be('qwertyasdfzxcv');
-				done();
-			}, 'qwertyasdfzxcv');
-		});
-
-		it.skip('no false positive null emit', function(done){ // TODO: THE API HAS CHANGED! REDO TEHSE!
-			var gun = Gun({wire: {get: function(key, cb){
-				var g = {};
-				g[soul] = {_: {'#': soul, '>': {'a': 0}},
-					'a': 'b'
-				};
-				cb(null, g);
-				g = {};
-				g[soul] = {_: {'#': soul, '>': {'c': 0}},
-					'c': 'd'
-				};
-				cb(null, g);
-				g = {};
-				g[soul] = {_: {'#': soul }};
-				cb(null, g);
-				cb(); // false trigger!
-			}}}), soul = Gun.text.random();
-			gun.get(soul).not(function(err, ok){
-				done.fail = true;
-			}).once(function(val){
-				setTimeout(function(){
-					expect(val.a).to.be('b');
-					expect(val.c).to.be('d');
-					expect(done.fail).to.not.be.ok();
-					done();
-				},5);
-			});
-		});
-
-		it.skip('unique val on stream', function(done){ // TODO: THE API HAS CHANGED! REDO TEHSE!
-			var gun = Gun({wire: {get: function(key, cb){
-				if(Gun.obj.has(key, '#')){
-					key = key['#'];
-					var node = tmp.graph[key];
-					cb(null, node);
-					cb(null, Gun.is.node.ify({}, key));
-					cb(null, {});
-				}
-			}}}), tmp = {graph: {}};
-			tmp.graph[tmp.soul = Gun.text.random()] = tmp.node = {a: 'b', c: 'd'};
-			Gun.is.node.ify(tmp.node, tmp.soul);
-
-			tmp.graph['me'] = tmp.keynode = {};
-			Gun.obj.put(tmp.rel = {}, '#', tmp.soul);
-			tmp.keynode[tmp.soul] = tmp.rel;
-			Gun.is.node.ify(tmp.keynode, 'me');
-			tmp.keynode['#']['key'] = 1;
-
-			gun.get('me', function(err, data){
-
-			}).once(function(val){
-				done.count = (done.count || 0) + 1;
-				setTimeout(function(){
-					expect(val.a).to.be('b');
-					expect(val.c).to.be('d');
-					expect(done.count).to.be(1);
-					done();
-				},5);
-			});
-		});
-
-		it.skip('unique path val on stream', function(done){ // TODO: THE API HAS CHANGED! REDO TEHSE!
-			var gun = Gun({wire: {get: function(key, cb){
-				var n = {};
-				n = {_: {'#': soul, '>': {'a': 0}},
-					'a': 'a'
-				};
-				cb(null, n);
-				n = {};
-				n = {_: {'#': soul, '>': {'a': 1}},
-					'a': 'b'
-				};
-				cb(null, n);
-				n = {};
-				n = {_: {'#': soul }};
-				cb(null, n);
-			}}}), soul = Gun.text.random();
-
-			gun.get(soul).path('a').once(function(val){
-				done.count = (done.count || 0) + 1;
-				setTimeout(function(){
-					expect(val).to.be('b');
-					expect(done.count).to.be(1);
-					done();
-				},5);
-			});
-		});
-
 		it('double not', function(done){ // from the thought tutorial
 			var gun = Gun(gopt).get('thoughts').not(function(key){
 				this.put({}).key(key);
@@ -7128,19 +6915,6 @@ describe('Gun', function(){
 				if(done.c){ return } done(); done.c = 1;
 			});
 			gun.put({not: true});
-		});
-
-		it.skip('implicit put on empty get explicit not', function(done){ // HUH? This seems like wrong behavior.
-			var gun = Gun().get('init/not').not();
-			gun.on(function(val){
-				console.log("??", val);
-				done.c = 1;
-			});
-			gun.put({not: true});
-			setTimeout(function(){
-				expect(done.c).to.not.be.ok();
-				done();
-			},1);
 		});
 
 		it('no implicit put on empty get', function(done){
@@ -7395,76 +7169,6 @@ describe('Gun', function(){
 				expect(val.z).to.be(0);
 				done();
 			});
-		});
-
-		it.skip('get pseudo merge across peers', function(done){ // TODO: These tests should be replaced with PANIC tests!
-			// ctx.halt
-			var acb, bcb, ag, bg;
-			Gun.on('opt').event(function(gun, o){
-				if(connect){ return }
-				gun.__.opt.wire = {get: function(key, cb, opt){
-					key = key['#'];
-					if(o.alice){ acb = cb; ag = gun.__.graph; } else { bcb = cb; bg = gun.__.graph; }
-					var other = (o.alice? gun2 : gun1);
-					if(connect){
-						var node = other.__.graph[key];
-						cb(null, node);
-					} else {
-						cb();
-					}
-				}, put: function(nodes, cb, opt){
-					var other = (o.alice? gun2 : gun1);
-					if(connect){
-						Gun.union(other, nodes);
-					}
-					cb();
-				}}
-			});
-			function pushAtoB(key){
-				var node = ag[key];
-				bcb(null, node);
-			}
-			function pushBtoA(key){
-				var node = bg[key];
-				acb(null, node);
-			}
-			var connect, gun1 = Gun({alice: true}).get('pseudo/merge').put({hello: 'world!'})/*.not(function(key){
-				this.put({hello: "world!"}).key(key);
-			})*/, gun2;
-			gun1.once(function(val){
-				expect(val.hello).to.be('world!');
-			});
-			setTimeout(function(){
-				gun2 = Gun({bob: true}).get('pseudo/merge').put({hi: 'mars!'})/*.not(function(key){
-					this.put({hi: "mars!"}).key(key);
-				});*/
-				gun2.once(function(val){
-					expect(val.hi).to.be('mars!');
-				});
-				setTimeout(function(){
-					// CONNECT THE TWO PEERS
-					connect = true;
-					pushBtoA('pseudo/merge');
-					pushAtoB('pseudo/merge');
-					//gun1.get('pseudo/merge', null, {force: true}); // fake a browser refersh, in real world we should auto-reconnect
-					//gun2.get('pseudo/merge', null, {force: true}); // fake a browser refersh, in real world we should auto-reconnect
-					setTimeout(function(){
-						gun1.once(function(val){
-							expect(val.hello).to.be('world!');
-							expect(val.hi).to.be('mars!');
-							done.g1 = true;
-						});
-						//return;
-						gun2.once(function(val){
-							expect(val.hello).to.be('world!');
-							expect(val.hi).to.be('mars!');
-							expect(done.g1).to.be.ok();
-							Gun({});
-							done();
-						});
-					},10);
-				},10);
-			},10);
 		});
 
 		it("get map val -> map val", function(done){ // Terje's bug
@@ -8143,55 +7847,6 @@ describe('Gun', function(){
 			},1);
 		});
 
-		it.skip('paths rel should not slowdown', function(done){ // TODO: NEED TO ADD THIS NEW TEST!
-			this.timeout(5000);
-			//this.timeout(60000);
-
-			//Gun.log.debug = 1; console.log("~~~~~ START ~~~~~~");
-			var gun = Gun(gopt).put({
-			  history: {}
-			});
-			//console.log("-------- DATA SET UP -----------");
-			var prev, diff, max = 100, total = 100, largest = -1, gone = {};
-			gun.path('history').map(function(entry, index){
-				//if(!entry){ return } // TODO: BUG! KNOWN BUG!!!!!!! FIX!!!!!
-				//console.log("WAT", index, entry);
-				//console.log("THE GRAPH\n", gun.__.graph);
-			  //expect(gone[index]).to.not.be.ok();
-				gone[index] = diff;
-			  diff = Gun.time.is() - (entry.time || prev);
-			  largest = (largest < diff)? diff : largest;
-			  console.log('turn', turns, 'index', index, 'diff', diff, 'largest', largest);
-			  expect(diff > max).to.not.be.ok();
-			});
-
-			var turns = 0;
-			//console.log("------------ PATH MAP SET UP --------------");
-			var many = setInterval(function(){
-				if(turns > total || diff > (max + 5)){
-			  	clearTimeout(many);
-			  	expect(Gun.num.is(diff)).to.be.ok();
-			  	if(done.c){ return } done(); done.c = 1;
-			  	return;
-			  }
-			  prev = Gun.time.is();
-			  Gun.log.base = Gun.log.ref = Gun.log.fer = prev;
-			  //if(turns === 0){ Gun.log.debug = 1; console.log("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"); }
-			  //console.log("-------------- ", turns + 1, "-----------------");
-			  var val = {
-			  	TURN: turns + 1,
-			    x: 1,
-			    y: 1,
-			    axis: 'y',
-			    direction: 1,
-			    time: prev
-			  }
-			  //var put = {}; put[turns += 1] = val;
-			  //gun.put({history: put});
-			  gun.path(['history', turns += 1]).put(val);
-			},1);
-		});
-
 		it("gun get on, later gun put key", function(done){
 			var gun = Gun();
 
@@ -8851,13 +8506,6 @@ describe('Gun', function(){
 			},100);
 		});
 
-		it.skip("gun path via gun path", function(done){ // TODO: Future feature?
-			var gun = Gun();
-			var book = gun.put({ name: 'Potato Cooking' });
-			var author = gun.put({ name: 'Bob Bobson' });
-			author.path(book.path('name')).put(book);
-		});
-
 		it("gun set", function(done){
 			var gun = Gun();
 			var users = gun.get('users/s');
@@ -8929,57 +8577,6 @@ describe('Gun', function(){
 				done();
 			});
 		});
-
-		it.skip("chaining val", function(done){ // Not implemented yet!
-			var gun = Gun();
-			gun.get('users/cv').set(gun.put({name: 'alice'}));
-			gun.get('users/cv').set(gun.put({name: 'bob'}));;
-			gun.get('users/cv').once().map(function(person){
-				if(person.name === 'alice'){
-					done.alice = true;
-				}
-				if(person.name === 'bob'){
-					done.bob = true;
-				}
-				if(person.name === 'carl'){
-					done.carl = true;
-				}
-			});
-			gun.get('users/cv').set(gun.put({name: 'carl'}));
-			setTimeout(function(){
-				console.log('wha?', done.alice, done.bob, done.carl);
-				expect(done.alice).to.be.ok();
-				expect(done.bob).to.be.ok();
-				expect(done.carl).to.not.be.ok();
-				done();
-			},10);
-		});
-
-    it.skip('Deep async change not updating', function (done) { // Issue #167 TODO: NEEDS TO BE ADDED TO 0.5 BRANCH!
-			// object nested three layers deep
-			// must be at least three layers
-			var obj = { 1: { 2: { data: false } } }
-
-			// define gun and place the deep object
-			gun = Gun().get('deep change').put(obj)
-
-			// listen for changes
-			Gun.log.debug = 1; console.log("------------------");
-			gun.path('1.2.data').on(function (data) {
-				console.log("??????", data);
-			  if (data) {
-			    // gun will never receive the "true" update
-			    done();
-			  }
-			})
-
-			// asynchronously set data
-			// synchronous deviations will succeed
-			setTimeout(function () {
-			  obj[1][2].data = true
-			  gun.put(obj);
-			}, 50)
-    });
 
     it('should allow more than 2 items depthwise', function (done) { // Issue #186
     		var gun = Gun();
