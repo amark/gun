@@ -24,6 +24,8 @@ Gun = root.Gun;
 
 var Radix = (Gun.window && Gun.window.Radix) || require('../../lib/radix');
 var Radisk = (Gun.window && Gun.window.Radisk) || require('../../lib/radisk');
+var lag; try{ lag = require('../lag'); }catch(e){}
+lag = lag || (root && root.lag) || { ms: function(n){ return n }, wait: function(n){ return new Promise(function(ok){ setTimeout(ok, n) }) } };
 
 describe('Upgrade & corruption recovery (0.2020.1241)', function(){
   this.timeout(1000 * 15);
@@ -2290,7 +2292,7 @@ describe('Upgrade & corruption recovery (0.2020.1241)', function(){
             return new Promise(function(res){
               var inst3 = Radisk.has[env.dir];
               if(isBrowser){
-                inst3.corrupt(keyB, 'corrupt_b_browser', { noQuarantine: true });
+                inst3.corrupt(keyB, 'corrupt_b_browser', { keep: true });
                 var repB = env.assertCorruptFileExists(true);
                 if(repB){
                   expect(repB.restarts).to.be(2);
@@ -2721,4 +2723,423 @@ describe('Upgrade & corruption recovery (0.2020.1241)', function(){
     });
   });
 
+  describe('Legacy dot-prefix encoding survival & migration (%2E)', function(){
+    this.timeout(1000 * 15);
+
+    function resetStore(dir){
+      if(Radisk.has){ delete Radisk.has[dir]; }
+      if(!isBrowser && RFSMod && RFSMod.stores){ delete RFSMod.stores[dir]; }
+    }
+
+    function radProm(rad, key){
+      return new Promise(function(resolve, reject){
+        rad(key, function(err, val){
+          if(err){ return reject(new Error(String(err))); }
+          resolve(val);
+        });
+      });
+    }
+
+    it('survives, migrates, and quarantines legacy dot-prefixed chunk files (.foo, .rad, ., ..) under %2E encoding', function(done){
+      var dirKey = encodeURIComponent(String.fromCharCode(28));
+      var sep = String.fromCharCode(31);
+      var rad2019Chunk = sep + '+0' + sep + '#' + sep + '".rad2019_k' + sep + ':' + sep + '"dot_rad_ok' + sep + '\n';
+      var tmpDirs = [];
+
+      function cleanAll(){
+        for(var i = 0; i < tmpDirs.length; i++){
+          rmTree(tmpDirs[i]);
+        }
+      }
+
+      (async function(){
+        // 1-4: Real filesystem (rfs) survival, eager migration, %1C loss recovery, idempotency, quarantine, and migrate:false
+        if(!isBrowser){
+          var dotTmp = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'rad-dot-mig-'));
+          tmpDirs.push(dotTmp);
+          var dataDir = pathMod.join(dotTmp, 'data');
+          fsMod.mkdirSync(dataDir, { recursive: true });
+          fsMod.writeFileSync(pathMod.join(dataDir, dirKey), JSON.stringify({
+            '!': { '': 1 },
+            '.alpha': { '': 1 },
+            '.rad2019': { '': 1 },
+            '.bad': { '': 1 }
+          }));
+          fsMod.writeFileSync(pathMod.join(dataDir, '!'), JSON.stringify({ '!ok': { '': 'root_ok' } }));
+          fsMod.writeFileSync(pathMod.join(dataDir, '.alpha'), JSON.stringify({ '.alpha_k': { '': 'dot_json_ok' } }));
+          fsMod.writeFileSync(pathMod.join(dataDir, '.rad2019'), rad2019Chunk);
+          fsMod.writeFileSync(pathMod.join(dataDir, '.bad'), '{broken_dot_json');
+
+          resetStore(dataDir);
+          var opt1 = { file: dataDir, chunk: 500, until: 1 };
+          opt1.store = RFSMod(opt1);
+          var rad1 = Radisk(opt1);
+
+          expect(await radProm(rad1, '!ok')).to.be('root_ok');
+          expect(await radProm(rad1, '.alpha_k')).to.be('dot_json_ok');
+          expect(await radProm(rad1, '.rad2019_k')).to.be('dot_rad_ok');
+          expect(await radProm(rad1, '.bad_k')).to.be(undefined);
+
+          expect(fsMod.existsSync(pathMod.join(dataDir, '%2Ealpha'))).to.be(true);
+          expect(fsMod.existsSync(pathMod.join(dataDir, '%2Erad2019'))).to.be(true);
+          expect(fsMod.existsSync(pathMod.join(dataDir, '%2Ebad'))).to.be(false);
+          expect(rad1.corrupted).to.be.ok();
+          expect(rad1.corrupted.repaired['.alpha']).to.be.ok();
+          expect(rad1.corrupted.repaired['.rad2019']).to.be.ok();
+          expect(rad1.corrupted.corrupted['.bad']).to.be.ok();
+          expect(rad1.corrupted.corrupted['.bad'].quarantined).to.be.ok();
+          expect(fsMod.readFileSync(rad1.corrupted.corrupted['.bad'].quarantined, 'utf8')).to.be('{broken_dot_json');
+
+          // 2. Cold restart after corrupting %1C: migrated %2E* chunks survive store.list + rebuildDir
+          resetStore(dataDir);
+          fsMod.writeFileSync(pathMod.join(dataDir, dirKey), '{corrupt_dir');
+          var opt2 = { file: dataDir, chunk: 500, until: 1 };
+          opt2.store = RFSMod(opt2);
+          var rad2 = Radisk(opt2);
+
+          expect(await radProm(rad2, '.alpha_k')).to.be('dot_json_ok');
+          expect(await radProm(rad2, '.rad2019_k')).to.be('dot_rad_ok');
+          expect(await radProm(rad2, '!ok')).to.be('root_ok');
+
+          // 3. Idempotent second restart: no redundant repair increment for already-migrated %2Ealpha
+          resetStore(dataDir);
+          var opt3 = { file: dataDir, chunk: 500, until: 1 };
+          opt3.store = RFSMod(opt3);
+          var rad3 = Radisk(opt3);
+          expect(await radProm(rad3, '.alpha_k')).to.be('dot_json_ok');
+          expect(rad3.corrupted).to.be(undefined);
+          var persistedRep = JSON.parse(fsMod.readFileSync(pathMod.join(dotTmp, 'old_data_corrupted'), 'utf8'));
+          expect(persistedRep.repaired['.alpha'].count).to.be(1);
+          expect(persistedRep.repaired['.rad2019'].count).to.be(1);
+          resetStore(dataDir);
+
+          // 4. opt.migrate: false must disable migration cleanly without crashing or writing %2Ero while healthy chunks read
+          var roTmp = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'rad-dot-ro-'));
+          tmpDirs.push(roTmp);
+          var roDir = pathMod.join(roTmp, 'data');
+          fsMod.mkdirSync(roDir, { recursive: true });
+          fsMod.writeFileSync(pathMod.join(roDir, dirKey), JSON.stringify({ '!': { '': 1 }, '.ro': { '': 1 } }));
+          fsMod.writeFileSync(pathMod.join(roDir, '!'), JSON.stringify({ '!ok': { '': 'ro_healthy' } }));
+          fsMod.writeFileSync(pathMod.join(roDir, '.ro'), JSON.stringify({ '.ro_k': { '': 'ro_ok' } }));
+          resetStore(roDir);
+          var optRo = { file: roDir, chunk: 500, until: 1, migrate: false };
+          optRo.store = RFSMod(optRo);
+          var radRo = Radisk(optRo);
+          expect(radRo.mig).to.not.be.ok();
+          expect(await radProm(radRo, '!ok')).to.be('ro_healthy');
+          expect(await radProm(radRo, '.ro_k')).to.be(undefined);
+          expect(fsMod.existsSync(pathMod.join(roDir, '%2Ero'))).to.be(false);
+          resetStore(roDir);
+
+          // 5a. rfs with missing '.' entry in %1C must not fail with Invalid file name!
+          var missingDotTmp = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'rad-dot-miss-'));
+          tmpDirs.push(missingDotTmp);
+          var mdDir = pathMod.join(missingDotTmp, 'data');
+          fsMod.mkdirSync(mdDir, { recursive: true });
+          fsMod.writeFileSync(pathMod.join(mdDir, dirKey), JSON.stringify({ '!': { '': 1 }, '.': { '': 1 } }));
+          fsMod.writeFileSync(pathMod.join(mdDir, '!'), JSON.stringify({ '!k': { '': 'ok_after_dot' } }));
+          resetStore(mdDir);
+          var optMd = { file: mdDir, chunk: 500, until: 1 };
+          optMd.store = RFSMod(optMd);
+          var radMd = Radisk(optMd);
+          expect(await radProm(radMd, '.')).to.be(undefined);
+          expect(await radProm(radMd, '!k')).to.be('ok_after_dot');
+          resetStore(mdDir);
+        }
+
+        // 5b. Non-FS / browser store with literal '.' and '..' legacy chunks
+        var raw = Object.create(null);
+        raw[dirKey] = JSON.stringify({ '!': { '': 1 }, '.': { '': 1 }, '..': { '': 1 } });
+        raw['!'] = JSON.stringify({ '!a': { '': 'ok' } });
+        raw['.'] = JSON.stringify({ '.': { '': 'single_dot_ok' } });
+        raw['..'] = JSON.stringify({ '..': { '': 'double_dot_ok' } });
+        var memName = 'rad_dot_mem_' + (+new Date);
+        delete Radisk.has[memName];
+        var memStore = {
+          get: function(f, cb){ setTimeout(function(){ cb(null, raw[f]); }, 1); },
+          put: function(f, d, cb){ setTimeout(function(){ raw[f] = d; cb(null, 1); }, 1); },
+          list: function(cb){ Object.keys(raw).forEach(function(k){ cb(k); }); cb(); }
+        };
+        var radMem = Radisk({ file: memName, chunk: 500, until: 1, store: memStore, corruptedFile: false });
+        expect(await radProm(radMem, '.')).to.be('single_dot_ok');
+        expect(await radProm(radMem, '..')).to.be('double_dot_ok');
+        expect(raw['%2E']).to.be.ok(); // '.' -> %2E (leading dot escaped)
+        expect(raw['%2E%2E']).to.be.ok(); // handles lib/radisk.js#29 : '..' -> %2E%2E (case-safe codec also escapes the TRAILING dot; Windows strips trailing dots/spaces, so 'foo.'/'..' would otherwise collide)
+        delete Radisk.has[memName];
+      }()).then(function(){
+        cleanAll();
+        done();
+      }, function(err){
+        cleanAll();
+        done(err);
+      });
+    });
+
+    it('heals, merges (respecting HAM state), and cleans up .tmp files in both current folder and parent folder', function(done){
+      if(isBrowser){ return done(); }
+      var tmpRoot = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'rad-tmp-heal-'));
+      var dataDir = pathMod.join(tmpRoot, 'data');
+      fsMod.mkdirSync(dataDir, { recursive: true });
+      var dirKey = encodeURIComponent(String.fromCharCode(28));
+
+      (async function(){
+        // Committed disk state in dataDir
+        var baseTree = Radix();
+        baseTree('k_newer_in_tmp', { ':': 'older_on_disk', '>': 100 });
+        baseTree('k_stale_in_tmp', { ':': 'newer_on_disk', '>': 150 });
+        fsMod.writeFileSync(pathMod.join(dataDir, dirKey), JSON.stringify({ '!': { '': 1 } }));
+        fsMod.writeFileSync(pathMod.join(dataDir, '!'), JSON.stringify(baseTree.$));
+
+        // 1. Valid & broken .tmp files ONE FOLDER UP (tmpRoot = path.dirname(dataDir))
+        var parentTmpTree = Radix();
+        parentTmpTree('k_from_parent_tmp', { ':': 'healed_parent', '>': 100 });
+        parentTmpTree('k_newer_in_tmp', { ':': 'newer_from_tmp', '>': 200 });
+        parentTmpTree('k_stale_in_tmp', { ':': 'stale_from_tmp', '>': 50 });
+        var pValid = pathMod.join(tmpRoot, 'data-!-a1b.tmp');
+        var pBroken = pathMod.join(tmpRoot, 'data-!-bad.tmp');
+        var pUnrelated = pathMod.join(tmpRoot, 'otherstore-!-xyz.tmp');
+        fsMod.writeFileSync(pValid, JSON.stringify(parentTmpTree.$));
+        fsMod.writeFileSync(pBroken, '{half_written_parent');
+        fsMod.writeFileSync(pUnrelated, JSON.stringify({ other: { '': 1 } }));
+
+        // 2. Valid & broken .tmp files INSIDE current folder (dataDir)
+        var baseTmpTree = Radix();
+        baseTmpTree('k_from_base_tmp', { ':': 'healed_base', '>': 120 });
+        var bValid = pathMod.join(dataDir, '!-c2d.tmp');
+        var bBroken = pathMod.join(dataDir, 'broken_inner.tmp');
+        fsMod.writeFileSync(bValid, JSON.stringify(baseTmpTree.$));
+        fsMod.writeFileSync(bBroken, '{half_written_base');
+
+        resetStore(dataDir);
+        var opt = { file: dataDir, chunk: 500, until: 1 };
+        opt.store = RFSMod(opt);
+        var rad = Radisk(opt);
+
+        var vParent = await radProm(rad, 'k_from_parent_tmp');
+        var vBase = await radProm(rad, 'k_from_base_tmp');
+        var vNewer = await radProm(rad, 'k_newer_in_tmp');
+        var vStale = await radProm(rad, 'k_stale_in_tmp');
+
+        expect(vParent && vParent[':']).to.be('healed_parent');
+        expect(vBase && vBase[':']).to.be('healed_base');
+        expect(vNewer && vNewer[':']).to.be('newer_from_tmp');
+        expect(vStale && vStale[':']).to.be('newer_on_disk');
+
+        expect(fsMod.existsSync(pValid)).to.be(false);
+        expect(fsMod.existsSync(pBroken)).to.be(false);
+        expect(fsMod.existsSync(bValid)).to.be(false);
+        expect(fsMod.existsSync(bBroken)).to.be(false);
+        expect(fsMod.existsSync(pUnrelated)).to.be(true);
+
+        expect(rad.corrupted).to.be.ok();
+        expect(rad.corrupted.totalCorrupted).to.be(0);
+        expect(rad.corrupted.totalRepaired >= 3).to.be(true);
+
+        // 3. Bursty reads & writes (batch: 1) arriving mid-init while .tmp healing is in flight + mid-heal crash recovery
+        resetStore(dataDir);
+        var crashTmpTree = Radix();
+        crashTmpTree('k_crash_a', { ':': 'from_crash_tmp_a', '>': 300 });
+        crashTmpTree('z_crash_b', { ':': 'from_crash_tmp_b', '>': 300 });
+        var pCrashTmp = pathMod.join(tmpRoot, 'data-!-cr1.tmp');
+        fsMod.writeFileSync(pCrashTmp, JSON.stringify(crashTmpTree.$));
+
+        // Simulate mid-heal write failure on first attempt: .tmp file must NOT be unlinked
+        var failOpt = { file: dataDir, chunk: 500, until: 1 };
+        var realRfs = RFSMod(failOpt);
+        var putCalls = 0;
+        failOpt.store = {
+          get: realRfs.get,
+          list: realRfs.list,
+          put: function(f, d, cb){
+            if(++putCalls === 1){ return cb('Simulated mid-heal crash/IO failure'); }
+            realRfs.put(f, d, cb);
+          }
+        };
+        var radFail = Radisk(failOpt);
+        await radProm(radFail, 'k_newer_in_tmp');
+        expect(fsMod.existsSync(pCrashTmp)).to.be(true);
+
+        // Next restart with concurrent burst writes (batch: 1) + concurrent reads during .tmp heal
+        resetStore(dataDir);
+        var burstOpt = { file: dataDir, chunk: 500, until: 5, batch: 1 };
+        burstOpt.store = RFSMod(burstOpt);
+        var radBurst = Radisk(burstOpt);
+
+        var w1Prom = new Promise(function(resolve, reject){
+          radBurst('k_burst_1', { ':': 'burst_v1', '>': 400 }, function(err){ err ? reject(err) : resolve(1); });
+        });
+        var w2Prom = new Promise(function(resolve, reject){
+          setTimeout(function(){
+            radBurst('k_burst_2', { ':': 'burst_v2', '>': 401 }, function(err){ err ? reject(err) : resolve(1); });
+          }, 0);
+        });
+        var rCrashAProm = radProm(radBurst, 'k_crash_a');
+        var rCrashBProm = radProm(radBurst, 'z_crash_b');
+
+        await Promise.all([w1Prom, w2Prom, rCrashAProm, rCrashBProm]);
+        expect((await rCrashAProm)[':']).to.be('from_crash_tmp_a');
+        expect((await rCrashBProm)[':']).to.be('from_crash_tmp_b');
+        expect((await radProm(radBurst, 'k_burst_1'))[':']).to.be('burst_v1');
+        expect((await radProm(radBurst, 'k_burst_2'))[':']).to.be('burst_v2');
+        expect(fsMod.existsSync(pCrashTmp)).to.be(false);
+
+        // 4. Real souls/keys/chunk filenames ending in '.tmp' (e.g. 'foo.tmp', '.tmp') must encode to '%2Etmp',
+        //    migrate pre-upgrade 'foo.tmp' chunks to 'foo%2Etmp' instead of deleting them, and survive %1C rebuild
+        var dotTmpKeyDir = pathMod.join(tmpRoot, 'dot_tmp_keys');
+        fsMod.mkdirSync(dotTmpKeyDir, { recursive: true });
+        fsMod.writeFileSync(pathMod.join(dotTmpKeyDir, dirKey), JSON.stringify({ '!': { '': 1 }, 'foo.tmp': { '': 1 } }));
+        fsMod.writeFileSync(pathMod.join(dotTmpKeyDir, '!'), JSON.stringify({ '!a': { '': 'root_val' } }));
+        fsMod.writeFileSync(pathMod.join(dotTmpKeyDir, 'foo.tmp'), JSON.stringify({ 'foo.tmp': { '': 'real_foo_tmp_val' } }));
+
+        resetStore(dotTmpKeyDir);
+        var dtkOpt = { file: dotTmpKeyDir, chunk: 12, until: 1 };
+        dtkOpt.store = RFSMod(dtkOpt);
+        var radDtk = Radisk(dtkOpt);
+        expect(await radProm(radDtk, 'foo.tmp')).to.be('real_foo_tmp_val');
+        expect(fsMod.existsSync(pathMod.join(dotTmpKeyDir, 'foo%2Etmp'))).to.be(true);
+
+        // Write a new key 'z.tmp' that forces a split creating a new chunk boundary ending in '.tmp'
+        await new Promise(function(resolve, reject){
+          radDtk('z.tmp', 'new_z_tmp_val', function(err){ err ? reject(err) : resolve(); });
+        });
+        expect(await radProm(radDtk, 'z.tmp')).to.be('new_z_tmp_val');
+
+        // Corrupt %1C and cold-restart: both 'foo%2Etmp' and 'z%2Etmp' must survive store.list rebuild
+        resetStore(dotTmpKeyDir);
+        fsMod.writeFileSync(pathMod.join(dotTmpKeyDir, dirKey), '{corrupt_dir');
+        var dtkOpt2 = { file: dotTmpKeyDir, chunk: 12, until: 1 };
+        dtkOpt2.store = RFSMod(dtkOpt2);
+        var radDtk2 = Radisk(dtkOpt2);
+        expect(await radProm(radDtk2, 'foo.tmp')).to.be('real_foo_tmp_val');
+        expect(await radProm(radDtk2, 'z.tmp')).to.be('new_z_tmp_val');
+        resetStore(dotTmpKeyDir);
+
+        // 5. Non-FS / S3-like store where store.list hangs (never calls cb) + custom non-HAM opt.compare hook
+        var s3Raw = Object.create(null);
+        var s3Tree = Radix();
+        s3Tree('k_custom', { val: 'old_custom', ver: 1 });
+        s3Tree('z_stray', { val: 'new_stray', ver: 5 });
+        var zTree = Radix();
+        zTree('z_stray', { val: 'old_stray', ver: 2 });
+        s3Raw[dirKey] = JSON.stringify({ '!': { '': 1 }, 'z': { '': 1 } });
+        s3Raw['!'] = JSON.stringify(s3Tree.$);
+        s3Raw['z'] = JSON.stringify(zTree.$);
+        var s3File = 'rad_data_s3_hang_' + (+new Date);
+        var s3Store = {
+          get: function(f, cb){ setTimeout(function(){ cb(null, s3Raw[f]); }, 1); },
+          put: function(f, d, cb){ setTimeout(function(){ s3Raw[f] = d; cb(null, 1); }, 1); },
+          list: function(){ /* intentionally never calls cb, like rs3.js when list is disabled/commented */ }
+        };
+        s3Store.list.wait = 25;
+        var radS3 = Radisk({
+          file: s3File,
+          chunk: 500,
+          until: 1,
+          store: s3Store,
+          corruptedFile: false,
+          compare: function(ex, inc){
+            if(!ex){ return inc; }
+            return (inc && ex && inc.ver > ex.ver) ? inc : ex;
+          }
+        });
+        expect((await radProm(radS3, 'k_custom')).val).to.be('old_custom');
+        await new Promise(function(resolve, reject){
+          radS3('k_custom', { val: 'updated_custom', ver: 3 }, function(err){ err ? reject(err) : resolve(); });
+        });
+        expect((await radProm(radS3, 'z_stray')).val).to.be('new_stray');
+        resetStore(s3File);
+
+        // 6. Real lib/rs3.js store.list: paginated listObjectsV2, early stop, and error recovery + Radisk %1C rebuild
+        if(!isBrowser){
+          var RS3 = require('../../lib/rs3');
+          var rs3Name = 'rad_data_rs3_' + (+new Date);
+          var s3Buckets = Object.create(null);
+          s3Buckets[rs3Name + '/!'] = JSON.stringify({ '!s3': { '': 's3_root_ok' } });
+          s3Buckets[rs3Name + '/p100'] = JSON.stringify({ 'p100_k': { '': 's3_p100_ok' } });
+          s3Buckets[rs3Name + '/p200'] = JSON.stringify({ 'p200_k': { '': 's3_p200_ok' } });
+          var listCalls = 0, failListOnce = false;
+          var mockS3Client = {
+            putObject: function(params, cb){
+              s3Buckets[params.Key] = params.Body;
+              setTimeout(function(){ cb(null, {}); }, 1);
+            },
+            getObject: function(params, cb){
+              setTimeout(function(){
+                if(!Object.prototype.hasOwnProperty.call(s3Buckets, params.Key)){
+                  return cb({ code: 'NoSuchKey' });
+                }
+                cb(null, { Body: s3Buckets[params.Key] });
+              }, 1);
+            },
+            listObjectsV2: function(params, cb){
+              listCalls++;
+              setTimeout(function(){
+                if(failListOnce){
+                  failListOnce = false;
+                  return cb(new Error('Simulated S3 listObjectsV2 error'));
+                }
+                if(!params.ContinuationToken){
+                  cb(null, {
+                    IsTruncated: true,
+                    NextContinuationToken: 'page2',
+                    Contents: [{ Key: rs3Name + '/!' }, { Key: rs3Name + '/p100' }]
+                  });
+                } else {
+                  cb(null, {
+                    IsTruncated: false,
+                    Contents: [{ Key: rs3Name + '/p200' }]
+                  });
+                }
+              }, 1);
+            }
+          };
+          var rs3Store = RS3({ file: rs3Name, rfs: false, s3: { bucket: 'test-bucket', s3: mockS3Client } });
+
+          // 6a. Error recovery on store.list: must invoke final cb() and clear queue so next list works
+          failListOnce = true;
+          var errListed = [];
+          await new Promise(function(resolve){
+            rs3Store.list(function(key){
+              if(!key){ return resolve(); }
+              errListed.push(key);
+            });
+          });
+          expect(errListed.length).to.be(0);
+
+          // 6b. Early stop when callback returns truthy on page 1 (must not fetch page 2)
+          listCalls = 0;
+          var earlyKeys = [];
+          await new Promise(function(resolve){
+            rs3Store.list(function(key){
+              if(key){
+                earlyKeys.push(key);
+                return true;
+              }
+            });
+            setTimeout(resolve, lag.ms(10));
+          });
+          expect(earlyKeys).to.eql(['!']);
+          expect(listCalls).to.be(1);
+
+          // 6c. Full paginated list rebuilds missing %1C in Radisk across page 1 + page 2
+          var radRs3 = Radisk({ file: rs3Name, chunk: 500, until: 1, store: rs3Store, corruptedFile: false });
+          expect(await radProm(radRs3, '!s3')).to.be('s3_root_ok');
+          expect(await radProm(radRs3, 'p100_k')).to.be('s3_p100_ok');
+          expect(await radProm(radRs3, 'p200_k')).to.be('s3_p200_ok');
+          if(RS3.stores){ delete RS3.stores[rs3Name]; }
+          resetStore(rs3Name);
+        }
+      }()).then(function(){
+        resetStore(dataDir);
+        rmTree(tmpRoot);
+        done();
+      }, function(err){
+        resetStore(dataDir);
+        rmTree(tmpRoot);
+        done(err);
+      });
+    });
+  });
+
+  if(typeof require === 'function' && typeof window === 'undefined'){ require('./unified-migrate.js'); }
 }());

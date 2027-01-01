@@ -25,6 +25,7 @@ var config = {
 	each: 100000,
 	size: 1,
 	wait: 1,
+	dir: __dirname + '/../..',
 	route: {
 		'/': __dirname + '/index.html',
 		'/gun.js': __dirname + '/../../gun.js',
@@ -106,7 +107,7 @@ describe("Load test "+ config.browsers +" browser(s) across "+ config.relays +" 
 					res.end("I am "+ env.i +"!");
 				});
 				// Launch the server and start gun!
-				var Gun; try{ Gun = require('gun') }catch(e){ console.log("GUN not found! You need to link GUN to PANIC. Nesting the `gun` repo inside a `node_modules` parent folder often fixes this.") }
+				var Gun; try{ Gun = require(env.config.dir) }catch(e){ try{ Gun = require('gun') }catch(e){ console.log("GUN not found! You need to link GUN to PANIC. Nesting the `gun` repo inside a `node_modules` parent folder often fixes this.") } }
 				// Attach the server to gun.
 				var gun = Gun({file: env.i+'data', web: server, localStorage: false, radisk: false});
 				server.listen(env.config.port + env.i, function(){

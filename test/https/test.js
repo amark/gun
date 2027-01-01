@@ -4,13 +4,7 @@ module.exports = function(port, file, cb, inject){
 	var fs = require('fs');
 	var Gun = require(__dirname+'/../../');
 
-	var server = require('https').createServer({
-		key: fs.readFileSync(__dirname+'/server.key'),
-		cert: fs.readFileSync(__dirname+'/server.crt'),
-		ca: fs.readFileSync(__dirname+'/ca.crt'),
-		requestCert: true,
-		rejectUnauthorized: false
-	},function(req, res){
+	var server = require('http').createServer(function(req, res){
 		if(Gun.serve(req, res)){ return } // filters gun requests!
 		var file;
 		try{file = require('fs').readFileSync(require('path').join(__dirname+'/../../examples', req.url))

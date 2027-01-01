@@ -7,26 +7,63 @@
 	  </head>
 	</head>
 	<body>
+		<h1>until merged here, REMEMBER TO RUN LOCALHOST migration test: http://localhost:8080/gun/test/rad/unified.html (IndexedDB, OPFS, etc. on file:// fallback to in-memory)</h1>
 		Gun Tests
 		<div id="debug"></div>
 		<div id="mocha"></div>
 		
 		<script src="./json2.js"></script>
 		<script src="./mocha.js"></script>
+		<script>
+		(function(){
+			var combos = [
+				{ name: 'mem', ls: false, idb: false, opfs: false },
+				{ name: 'ls', ls: true, idb: false, opfs: false },
+				{ name: 'idb', ls: false, idb: true, opfs: false },
+				{ name: 'ls+idb', ls: true, idb: true, opfs: false },
+				{ name: 'opfs', ls: false, idb: false, opfs: true },
+				{ name: 'ls+opfs', ls: true, idb: false, opfs: true },
+				{ name: 'idb+opfs', ls: false, idb: true, opfs: true },
+				{ name: 'all', ls: true, idb: true, opfs: true }
+			];
+			var m = /combo=(\d+|done)/.exec(location.hash || '');
+			var idx = m ? (m[1] === 'done' ? -1 : +m[1]) : 0;
+			if(idx < 0 || idx >= combos.length){ idx = 0; }
+			var c = window.__GUN_TEST_COMBO__ = combos[idx];
+			c.idx = idx; c.total = combos.length; c.done = (m && m[1] === 'done');
+			if(!c.ls){ try{ Object.defineProperty(window, 'localStorage', { value: undefined, configurable: true }); }catch(e){} }
+			if(!c.idb){ try{ Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }); }catch(e){} }
+			if(!c.opfs){ try{ Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined, configurable: true }); }catch(e){} }
+			document.addEventListener('DOMContentLoaded', function(){
+				var el = document.createElement('div');
+				el.id = 'combo-banner';
+				el.style.cssText = 'padding:8px 12px;font:bold 14px monospace;background:#eef;border-bottom:1px solid #99c;';
+				el.textContent = c.done
+					? 'ALL ' + c.total + ' COMBOS PASSED!'
+					: 'Combo ' + (c.idx + 1) + '/' + c.total + ': ' + c.name + ' (localStorage=' + c.ls + ', indexedDB=' + c.idb + ', OPFS=' + c.opfs + ')';
+				document.body.prepend(el);
+			});
+		}());
+		</script>
 		<script>mocha.setup({ui:'bdd',globals:[]});</script>
 		<script src="./expect.js"></script>
+		<script src="./lag.js"></script>
 		<script></script>
 		<script src="../lib/yson.js"></script>
 		<script src="../gun.js"></script>
 		<script src="../sea.js"></script>
+		<script src="../lib/pq.js"></script>
 		
 		<script src="../lib/radix.js"></script>
 		<script src="../lib/radisk.js"></script>
 		<script src="../lib/store.js"></script>
+		<script src="../lib/radmigtmp.js"></script>
 		<script src="../lib/rindexed.js"></script>
+		<script src="../lib/ropfs.js"></script>
 
 		<script src="./rad/rad.js"></script>
 		<script src="./sea/sea.js"></script>
+		<script src="./sea/pq.js"></script>
 
 		<script src="./common.js"></script>
 		<script>
@@ -34,17 +71,18 @@
 			Gun.debug = true;
 			console.log('async?', Gun.debug);
 		}
-		var run = mocha.run(function(a,b,c){
-			document.body.prepend("TODO: localStorage gun/gap ???");return;
-			var yes = confirm("REFRESH BROWSER FOR ASYNC TESTS?");
-			if(yes){
-				if(location.search){
-					location.search = '';
-				} else {
-					location.search = '?async';
-				}
+		var c = window.__GUN_TEST_COMBO__ || { idx: 0, total: 1, done: false };
+		var run = c.done ? { on: function(){} } : mocha.run(function(failures){
+			if(failures){ return; }
+			if(c.idx + 1 < c.total){
+				location.hash = '#combo=' + (c.idx + 1);
+				location.reload();
 				return;
 			}
+			location.hash = '#combo=done';
+			var el = document.getElementById('combo-banner');
+			if(el){ el.textContent = 'ALL ' + c.total + ' COMBOS PASSED!'; el.style.background = '#dfd'; }
+		});
 			/*console.log("???????????", a);
 			//if(a !== 0){ return }
 			document.getElementById('mocha-stats').id = 'mocha-stats2';
@@ -52,7 +90,6 @@
 			document.getElementById('mocha-report').id = 'mocha-report2';
 			Gun.debug = false;
 			mocha.run();*/
-		});
 		run.on("fail", function(test, err){
 			console.log("!!!!!!!!!!!", test, err);
 			//alert(5);

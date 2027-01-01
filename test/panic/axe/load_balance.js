@@ -6,7 +6,8 @@
  * Test case 3) Bob Carl Dave Ed browser peers, all subscribed to Zebra(Relay). Alice joins, gets Zebra. Relay should only load balance GET to 3 other peers, as acks will have matching hashes and therefore stop propagating. (if acks are inconsistent, it will keep propagating, but we're not testing that here). The tricky thing is you'll have to hijack requests to make sure the 4th peer doesn't get the GET.
  */
 
-var config = { IP: require('ip').address(), port: 8765, servers: 1, browsers:4, i:0,
+var ip; try{ ip = require('ip').address() }catch(e){}
+var config = { dir: __dirname + '/../../..', IP: ip || 'localhost', port: 8765, servers: 1, browsers:4, i:0,
 	route: {
 		'/': __dirname + '/index.html',
 		'/gun.js': __dirname + '/../../../gun.js',
@@ -42,7 +43,7 @@ describe("AXE Test: LOADBALANCE", function(){
 			try{ require('fs').unlinkSync((env.i+1)+'dataaxe') }catch(e){}
 			var port = env.config.port + env.i;
 			var server = require('http').createServer(function(req, res){ res.end("I am "+ env.i +"!"); });
-			var Gun = require('gun');
+			var Gun; try{ Gun = require(env.config.dir) }catch(e){ Gun = require('gun') }
 //			 require('gun/axe');
 			var gun = global.gun = Gun({ file: env.i+'dataaxe', web: server, pid:'Relay_pid' });
 			console.log('		 [ RELAY PID ] '+gun._.opt.pid);

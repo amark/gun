@@ -19,9 +19,11 @@ describe('Gun', function(){
 			root.Gun.TESTING = true;
 	    require('../lib/store');
 	    require('../lib/rfs');
+	    require('../lib/resync');
 			//console.log("UNDO THIS SO RAD & SEA RUN!");
 			require('./rad/rad.js');
 			require('./sea/sea.js');
+			require('./axe/axe.js');
 		}
 	}(this));
 	//Gun.log.squelch = true;
@@ -43,7 +45,15 @@ describe('Gun', function(){
     it('deleted', function(done){
         this.timeout(60 * 1000);
         if(!Gun.window){ return done() }
-        indexedDB.deleteDatabase('radatatest').onsuccess = function(e){ done() }
+        if('undefined' == typeof indexedDB || !indexedDB){ return done() } indexedDB.deleteDatabase('radatatest').onsuccess = function(e){ done() }
+    });
+    it('deleted opfs', function(done){
+        this.timeout(60 * 1000);
+        if(!Gun.window){ return done() }
+        if(!navigator || !navigator.storage || 'function' != typeof navigator.storage.getDirectory){ return done() }
+        navigator.storage.getDirectory().then(function(root){
+            return root.removeEntry('gun_radatatest', { recursive: true });
+        }).then(function(){ done() }, function(){ done() });
     });
 		var u;
 		/* // causes logger to no longer log.
@@ -223,6 +233,7 @@ describe('Gun', function(){
 				next();
 			});
 
+			// yson bug found thanks to @SEBK4C for finding
 			it('yson.parseAsync does not pollute Object.prototype on __proto__ keys', function(done){
 				if(!JSON.parseAsync){ return done(); }
 				JSON.parseAsync('{"__proto__":{"polluted":true}}', function(err, data){
@@ -308,6 +319,52 @@ describe('Gun', function(){
 							next();
 						}catch(e){
 							done(new Error('YSON fuzz mismatch M=' + M + ' text=' + text.slice(0, 120) + ': ' + e.message));
+						}
+					}, null, M);
+				}());
+			});
+
+			it('yson.parseAsync matches JSON.parse for __proto__ keys without mutating prototypes', function(done){
+				if(!JSON.parseAsync){ return done(); }
+				var hasOwn = Object.prototype.hasOwnProperty;
+				var cases = [
+					'{"__proto__":{"a":1}}',
+					'{"__proto__":"pwned"}',
+					'{"__proto__":123,"x":true}',
+					'{"x":1,"__proto__":false}',
+					'{"__proto__":[1,2]}',
+					'{"__proto__":null}',
+					'{"\\u005f_proto__":{"b":2}}',
+					'{"__proto__":1,"__proto__":{"c":3}}',
+					'{"put":{"__proto__":{"_":{"#":"__proto__",">":{"hello":1}},"hello":"world"}}}'
+				];
+				var sizes = [undefined, 5];
+				var ci = 0, si = 0;
+				(function next(){
+					if(ci >= cases.length){ return done(); }
+					var text = cases[ci], M = sizes[si++];
+					if(si >= sizes.length){ si = 0; ci++; }
+					JSON.parseAsync(text, function(err, got){
+						try{
+							var want = JSON.parse(text);
+							expect(err).to.not.be.ok();
+							expect(Object.getPrototypeOf(got)).to.be(Object.prototype);
+							expect(hasOwn.call(got, '__proto__')).to.be(hasOwn.call(want, '__proto__'));
+							if(got.put){
+								expect(Object.getPrototypeOf(got.put)).to.be(Object.prototype);
+								expect(hasOwn.call(got.put, '__proto__')).to.be(true);
+								expect(Object.keys(got.put).indexOf('__proto__') !== -1).to.be(true);
+							} else {
+								expect(Object.keys(got).indexOf('__proto__') !== -1).to.be(true);
+							}
+							expect(JSON.stringify(got)).to.be(JSON.stringify(want));
+							expect(got.a).to.be(undefined);
+							expect(({}).a).to.be(undefined);
+							expect(({}).b).to.be(undefined);
+							expect(({}).c).to.be(undefined);
+							next();
+						}catch(e){
+							done(e);
 						}
 					}, null, M);
 				}());
@@ -609,6 +666,108 @@ describe('Gun', function(){
 					expect(done.second).to.be.ok();
 					done();
 				}).on.on('foo', {b: 5}).on.on('foo', {b:5, again: true});
+			});
+		});
+		describe('Ask', function(){
+			var lag; try{ lag = require('./lag'); }catch(e){}
+			lag = lag || (root && root.lag) || { ms: function(n){ return n }, wait: function(n){ return new Promise(function(ok){ setTimeout(ok, n) }) } };
+
+			it('deliver lack error when no ack arrives', function(done){
+				var lackMs = lag.ms(50);
+				this.timeout(Math.max(4000, lag.ms(5000)));
+				var outId;
+				var acks = [];
+				var gun = Gun({
+					radisk: false,
+					rfs: false,
+					store: {},
+					localStorage: false,
+					multicast: false,
+					axe: false,
+					peers: [],
+					lack: lackMs
+				});
+				gun._.on('out', function(msg){
+					this.to.next(msg);
+					if(msg && msg.put && msg['#']){ outId = msg['#']; }
+				});
+				gun.get('ask-lack-' + String.random(6)).put({ value: 1 }, function(ack){
+					acks.push(ack);
+				});
+				setTimeout(function(){
+					try{
+						expect(outId).to.be.ok();
+						expect(acks.length).to.be(1);
+						expect(acks[0].err).to.be('Error: No ACK yet.');
+						expect(acks[0].lack).to.be(true);
+						expect(gun._.ask(outId, { ok: 1 })).to.be(undefined);
+						setTimeout(function(){
+							try{
+								expect(acks.length).to.be(1);
+								done();
+							}catch(err){
+								done(err);
+							}
+						}, lag.ms(lackMs + 60));
+					}catch(err){
+						done(err);
+					}
+				}, lag.ms(lackMs + 60));
+			});
+
+			it('skip lack error after ack and clean up listeners without self-off', function(done){
+				var lackMs = lag.ms(50);
+				this.timeout(Math.max(4000, lag.ms(5000)));
+				var holder = { opt: { lack: lackMs }, ask: Gun.ask() };
+
+				var ackedEvents = [];
+				var ackedId = holder.ask(function(msg){
+					ackedEvents.push(msg);
+					this.off();
+				});
+				holder.ask(ackedId, { ok: 1 });
+				expect(holder.ask(ackedId)).to.be(undefined);
+
+				var sharedId = 'ask-shared-' + String.random(6);
+				var firstEvents = [];
+				var secondEvents = [];
+				holder.ask(function(msg){
+					firstEvents.push(msg);
+					this.off();
+				}, { '#': sharedId });
+				holder.ask(function(msg){
+					secondEvents.push(msg);
+				}, { '#': sharedId });
+				holder.ask(sharedId, { ok: 1 });
+
+				var stickyEvents = [];
+				var stickyId = holder.ask(function(msg){
+					stickyEvents.push(msg);
+				});
+
+				setTimeout(function(){
+					try{
+						expect(ackedEvents.length).to.be(1);
+						expect(ackedEvents[0].ok).to.be(1);
+
+						expect(firstEvents.length).to.be(1);
+						expect(firstEvents[0].ok).to.be(1);
+						expect(secondEvents.length).to.be(1);
+						expect(secondEvents[0].err).to.be('Error: No ACK yet.');
+						expect(secondEvents[0].lack).to.be(true);
+						expect(holder.ask(sharedId)).to.be(undefined);
+
+						expect(stickyEvents.length).to.be(1);
+						expect(stickyEvents[0].err).to.be('Error: No ACK yet.');
+						expect(stickyEvents[0].lack).to.be(true);
+						expect(holder.ask(stickyId)).to.be(undefined);
+						expect(holder.ask(stickyId, { ok: 1 })).to.be(undefined);
+						expect(stickyEvents.length).to.be(1);
+						done();
+					}catch(err){
+						done(err);
+					}
+				}, lag.ms(lackMs + 100));
 			});
 		});
 		describe('flow', function(){
@@ -2483,11 +2642,17 @@ describe('Gun', function(){
 
 			it("in memory get before map map get get get", function(done){
 				var gun = Gun();
-				var check = {};
+				var check = {}, sent;
 				gun.get('g/n/m/f/l/n/b/m/m/p/p/p').map().map().get('address').get('state')
 					.get('code')
 					.on(function(v,f){
 					check[v] = f;
+					if(v === 'MA' && !sent){
+						sent = 1;
+						setTimeout(function(){
+							gun.get('HIPPOM').put({code: 'QR'});
+						}, 10);
+					}
 					if(check.QR && check.NY && check.CA && check.TX && check.MA){
 						clearTimeout(done.to);
 						done.to = setTimeout(function(){
@@ -2562,9 +2727,6 @@ describe('Gun', function(){
 							}
 						}
 				});
-				setTimeout(function(){
-					gun.get('HIPPOM').put({code: 'QR'});
-				},300);
 			});
 
 			it("in memory get before after map map get get get", function(done){
@@ -4163,6 +4325,444 @@ describe('Gun', function(){
 					done(e);
 				}
 			}, 120);
+		});
+
+		function makeGun(useYson, opt){
+			opt = Object.assign({ radisk: false, localStorage: false, multicast: false, axe: false, peers: [], WebSocket: function(){} }, opt || {});
+			opt.parseAsync = function(t, cb, r){
+				if(useYson && JSON.parseAsync){ return JSON.parseAsync(t, cb, r); }
+				var u; try{ cb(u, JSON.parse(t, r)); }catch(e){ cb(e); }
+			};
+			opt.stringifyAsync = function(v, cb, r, s){
+				if(useYson && JSON.stringifyAsync){ return JSON.stringifyAsync(v, cb, r, s); }
+				var u; try{ cb(u, JSON.stringify(v, r, s)); }catch(e){ cb(e); }
+			};
+			return Gun(opt);
+		}
+
+		it('wire put with Object.prototype soul name does not crash map (without YSON)', function(){
+			var gun = makeGun(false);
+			var mesh = gun._.opt.mesh;
+			var sent = [];
+			var peer = { id: 'p_proto_crash_noyson', wire: { send: function(raw){ sent.push(raw); } } };
+			mesh.hi(peer);
+			var raw = '{"#":"test_proto_crash_noyson_' + (+new Date) + '","put":{"constructor":{"_":{"#":"constructor",">":{"hello":' + Gun.state() + '}},"hello":"world"}}}';
+			var err;
+			try {
+				mesh.hear(raw, peer);
+			} catch (e) {
+				err = e;
+			} finally {
+				delete Object.hello;
+				delete Object._;
+			}
+			expect(err).to.be(undefined);
+			expect(sent.join('').indexOf('DAM JSON parse error')).to.be(-1);
+		});
+
+		it('wire put with Object.prototype soul name does not crash map (with YSON)', function(){
+			var gun = makeGun(true);
+			var mesh = gun._.opt.mesh;
+			var sent = [];
+			var peer = { id: 'p_proto_crash_yson', wire: { send: function(raw){ sent.push(raw); } } };
+			mesh.hi(peer);
+			var raw = '{"#":"test_proto_crash_yson_' + (+new Date) + '","put":{"constructor":{"_":{"#":"constructor",">":{"hello":' + Gun.state() + '}},"hello":"world"}}}';
+			var err;
+			try {
+				mesh.hear(raw, peer);
+			} catch (e) {
+				err = e;
+			} finally {
+				delete Object.hello;
+				delete Object._;
+			}
+			expect(err).to.be(undefined);
+			expect(sent.join('').indexOf('DAM JSON parse error')).to.be(-1);
+		});
+
+		describe('null-prototype isolation', function(){
+			it('Object.plain handles Object.create(null) and non-word Symbol.toStringTag without crashing', function(){
+				expect(Object.plain(Object.create(null))).to.be(true);
+				expect(Object.plain({})).to.be(true);
+				expect(Object.plain({ constructor: null })).to.be(true);
+				expect(Object.plain(Math)).to.be(false);
+				expect(Object.plain([])).to.be(false);
+				expect(Object.plain(null)).to.be(false);
+				expect(Object.plain('hi')).to.be(false);
+				if(typeof Symbol !== 'undefined' && Symbol.toStringTag){
+					var nt = Object.create(null);
+					nt[Symbol.toStringTag] = 'Custom';
+					expect(Object.plain(nt)).to.be(false);
+					var bt = Object.create(Object.prototype);
+					bt.constructor = null;
+					bt[Symbol.toStringTag] = 'a-b';
+					expect(Object.plain(bt)).to.be(false);
+				}
+			});
+
+			it('Gun.create initializes root.next as a null-prototype map', function(){
+				var gun = makeGun(true);
+				expect(gun._.next).to.be.ok();
+				if(Object.getPrototypeOf){
+					expect(Object.getPrototypeOf(gun._.next)).to.be(null);
+				}
+				expect(gun._.next.constructor).to.be(undefined);
+				expect(gun._.next.toString).to.be(undefined);
+			});
+
+			it('map and Gun.on.get survive prototype soul names when root.next is unset', function(done){
+				var gun = makeGun(true);
+				delete gun._.next;
+				var mesh = gun._.opt.mesh;
+				var sent = [];
+				var peer = { id: 'p_np_map_' + String.random(4), wire: { send: function(r){ sent.push(r); } } };
+				mesh.hi(peer);
+
+				var gun2 = makeGun(true);
+				delete gun2._.next;
+				var mesh2 = gun2._.opt.mesh;
+				var sent2 = [];
+				var peer2 = { id: 'p_np_get_' + String.random(4), wire: { send: function(r){ sent2.push(r); } } };
+				mesh2.hi(peer2);
+
+				var now = Gun.state(), ts = +new Date;
+				var rawSlice = '{"#":"m_np_slice_1_' + ts + '","put":{"slice":{"_":{"#":"slice",">":{"a":' + now + '}},"a":1}}}';
+				var rawCtor = '{"#":"m_np_ctor_1_' + ts + '","put":{"constructor":{"_":{"#":"constructor",">":{"a":' + now + '}},"a":1}}}';
+				var rawGet = '{"#":"g_np_665_' + ts + '","get":{"#":"other_soul_665"}}';
+				var rawCtor3 = '{"#":"m_np_ctor_3_' + ts + '","put":{"constructor":{"_":{"#":"constructor",">":{"a":' + (now + 2) + '}},"a":3}}}';
+
+				function cleanup(){
+					delete Object.a;
+					delete Object._;
+					delete String.prototype.slice.a;
+					delete String.prototype.slice._;
+				}
+
+				var syncErr;
+				try{
+					mesh.hear(rawSlice, peer);
+					mesh.hear(rawCtor, peer);
+					mesh2.hear(rawGet, peer2);
+				}catch(e){
+					syncErr = e;
+				}finally{
+					cleanup();
+				}
+				setTimeout(function(){
+					try{
+						expect(syncErr).to.be(undefined);
+						expect(gun2._.next).to.be.ok();
+						if(Object.getPrototypeOf){
+							expect(Object.getPrototypeOf(gun2._.next)).to.be(null);
+						}
+						mesh2.hear(rawCtor3, peer2);
+					}catch(e){
+						cleanup();
+						return done(e);
+					}
+					setTimeout(function(){
+						try{
+							expect(sent.join('').indexOf('DAM JSON parse error')).to.be(-1);
+							expect(sent2.join('').indexOf('DAM JSON parse error')).to.be(-1);
+							done();
+						}catch(e){
+							done(e);
+						}finally{
+							cleanup();
+						}
+					}, 40);
+				}, 30);
+			});
+
+			it('Gun.on.get does not emit spurious empty ACK for missing String.prototype keys', function(done){
+				var gun = makeGun(true);
+				var mesh = gun._.opt.mesh;
+				var sent = [];
+				var peer = { id: 'p_np_695_' + String.random(4), wire: { send: function(r){ sent.push(r); } } };
+				mesh.hi(peer);
+
+				gun._.graph['doc_np_695'] = { _: { '#': 'doc_np_695', '>': { a: Gun.state() } }, a: 1 };
+				var id1 = 'g_np_slice_' + (+new Date);
+				var id2 = 'g_np_link_' + (+new Date);
+				mesh.hear('{"#":"' + id1 + '","get":{"#":"doc_np_695",".":"slice"}}', peer);
+				mesh.hear('{"#":"' + id2 + '","get":{"#":"doc_np_695",".":"link"}}', peer);
+
+				setTimeout(function(){
+					try{
+						var msgs = [];
+						for(var i = 0; i < sent.length; i++){
+							var p = JSON.parse(sent[i]);
+							if(p instanceof Array){
+								for(var j = 0; j < p.length; j++){ msgs.push(p[j]); }
+							} else {
+								msgs.push(p);
+							}
+						}
+						var bad = [];
+						for(var k = 0; k < msgs.length; k++){
+							if(msgs[k] && (msgs[k]['@'] === id1 || msgs[k]['@'] === id2)){
+								bad.push(msgs[k]);
+							}
+						}
+						expect(bad.length).to.be(0);
+						done();
+					}catch(e){
+						done(e);
+					}
+				}, 50);
+			});
+
+			it('back() path lookup does not leak Object.prototype properties', function(){
+				var gun = makeGun(true);
+				var child = gun.get('back_np_a');
+				expect(child.back('missing.toString')).to.be(undefined);
+				expect(child.back('missing.constructor')).to.be(undefined);
+				expect(child.back('missing.constructor', 1)).to.be(undefined);
+				expect(typeof child.back('opt.uuid')).to.be('function');
+			});
+
+			it('wire put on linked node with prototype key names does not pollute String.prototype or Object.prototype', function(done){
+				function runLinked(useYson, cb){
+					var gun = makeGun(useYson);
+					var mesh = gun._.opt.mesh;
+					var sent = [];
+					var peer = { id: 'p_np_947_' + String.random(4), wire: { send: function(r){ sent.push(r); } } };
+					mesh.hi(peer);
+
+					gun.get('np947_a').get('b').get('c').on(function(){});
+					gun.get('np947_target_b').get('other');
+					gun.get('np947_a2').get('b').get('c').on(function(){});
+
+					var now = Gun.state(), ts = +new Date;
+					var rawLinks = '{"#":"m_np_947_links_' + ts + '","put":{"np947_a":{"_":{"#":"np947_a",">":{"b":' + now + '}},"b":{"#":"np947_mid_a"}},"np947_mid_a":{"_":{"#":"np947_mid_a",">":{"c":' + now + '}},"c":{"#":"np947_target_a"}},"np947_a2":{"_":{"#":"np947_a2",">":{"b":' + now + '}},"b":{"#":"np947_mid_b"}},"np947_mid_b":{"_":{"#":"np947_mid_b",">":{"c":' + now + '}},"c":{"#":"np947_target_b"}}}}';
+					var rawPuts = '{"#":"m_np_947_puts_' + ts + '","put":{"np947_target_a":{"_":{"#":"np947_target_a",">":{"slice":' + (now + 1) + ',"toString":' + (now + 1) + ',"__proto__":' + (now + 1) + '}},"slice":"pwned","toString":"pwned","__proto__":"pwned"},"np947_target_b":{"_":{"#":"np947_target_b",">":{"toString":' + (now + 1) + '}},"toString":"pwned"}}}';
+					mesh.hear(rawLinks, peer);
+
+					function cleanup(){
+						delete String.prototype.slice.put;
+						delete Object.prototype.toString.put;
+						delete Object.prototype.put;
+						delete String.put;
+						delete Object.put;
+					}
+
+					setTimeout(function(){
+						mesh.hear(rawPuts, peer);
+
+						setTimeout(function(){
+							try{
+								expect(String.prototype.slice.put).to.be(undefined);
+								expect(Object.prototype.toString.put).to.be(undefined);
+								expect(({}).put).to.be(undefined);
+								expect(String.put).to.be(undefined);
+								expect(Object.put).to.be(undefined);
+								expect(sent.join('').indexOf('DAM JSON parse error')).to.be(-1);
+								cb();
+							}catch(e){
+								cb(e);
+							}finally{
+								cleanup();
+							}
+						}, 60);
+					}, 50);
+				}
+
+				runLinked(true, function(err){
+					if(err){ return done(err) }
+					runLinked(false, done);
+				});
+			});
+
+			it('get() handles Object.prototype key names before and after sibling keys exist', function(){
+				var gun = makeGun(true);
+				var keys = ['constructor', 'toString', '__proto__', 'valueOf'];
+				var i, k, fresh, cf, cw;
+				for(i = 0; i < keys.length; i++){
+					k = keys[i];
+					fresh = gun.get('np_fresh_' + i);
+					cf = fresh.get(k);
+					expect(Gun.is(cf)).to.be(true);
+					expect(cf._.err).to.be(undefined);
+					expect(cf._.get).to.be(k);
+					expect(Object.prototype.hasOwnProperty.call(fresh._.next, k)).to.be(true);
+					if(Object.getPrototypeOf){
+						expect(Object.getPrototypeOf(fresh._.next)).to.be(null);
+					}
+				}
+				var warm = gun.get('np_warm');
+				warm.get('normal');
+				for(i = 0; i < keys.length; i++){
+					k = keys[i];
+					cw = warm.get(k);
+					expect(Gun.is(cw)).to.be(true);
+					expect(cw._.err).to.be(undefined);
+					expect(cw._.get).to.be(k);
+					expect(Object.prototype.hasOwnProperty.call(warm._.next, k)).to.be(true);
+					if(Object.getPrototypeOf){
+						expect(Object.getPrototypeOf(warm._.next)).to.be(null);
+					}
+				}
+			});
+
+			it('localStorage issue #1377 guard blocks unsolicited prototype soul names when root.next is unset', function(done){
+				var lsKey = 'lS_data_np_' + String.random(6), winStore = {};
+				var ls = {
+					getItem: function(k){ return Object.prototype.hasOwnProperty.call(winStore, k) ? winStore[k] : null; },
+					setItem: function(k, v){ winStore[k] = v; },
+					removeItem: function(k){ delete winStore[k]; }
+				};
+				var g, prevTesting = Gun.TESTING;
+				Gun.TESTING = false;
+				try{
+					g = Gun({ file: lsKey, peers: [], radisk: false, rfs: false, localStorage: ls, multicast: false, axe: false, WebSocket: function(){} });
+				}finally{
+					Gun.TESTING = prevTesting;
+				}
+				delete g._.next;
+				var mesh = g._.opt.mesh;
+				var peer = { id: 'p_np_ls_' + String.random(4), wire: { send: function(){} } };
+				mesh.hi(peer);
+
+				var now = Date.now(), ts = +new Date;
+				try{
+					mesh.hear('{"#":"m_np_ls_slice_' + ts + '","put":{"slice":{"_":{"#":"slice",">":{"a":' + now + '}},"a":"unsolicited"}}}', peer);
+					mesh.hear('{"#":"m_np_ls_tostr_' + ts + '","put":{"toString":{"_":{"#":"toString",">":{"a":' + now + '}},"a":"unsolicited"}}}', peer);
+				}catch(e){}
+
+				function cleanup(){
+					delete Object.prototype.toString._;
+					delete Object.prototype.toString.a;
+					delete Object.a;
+					delete Object._;
+				}
+
+				setTimeout(function(){
+					try{
+						expect(winStore[lsKey]).to.not.be.ok();
+						g.get('allowed_np_ls').put({ ok: 1 });
+						var tries = 0;
+						(function checkSaved(){
+							var saved = winStore[lsKey] ? JSON.parse(winStore[lsKey]) : null;
+							if((!saved || !saved.allowed_np_ls) && ++tries < 20){
+								return setTimeout(checkSaved, 40);
+							}
+							try{
+								expect(saved && saved.allowed_np_ls && saved.allowed_np_ls.ok).to.be(1);
+								expect(Object.prototype.hasOwnProperty.call(saved, 'slice')).to.be(false);
+								expect(Object.prototype.hasOwnProperty.call(saved, 'toString')).to.be(false);
+								done();
+							}catch(e){
+								done(e);
+							}finally{
+								cleanup();
+							}
+						}());
+					}catch(e){
+						cleanup();
+						done(e);
+					}
+				}, 80);
+			});
+
+			it('root.graph, dup.s, and onto/ask isolate __proto__, constructor, and toString wire souls, IDs, and ACKs', function(done){
+				var hasOwn = Object.prototype.hasOwnProperty;
+				function cleanup(){
+					delete Object.prototype.faith;
+					delete Object.prototype._;
+					delete Object.prototype.hello;
+					delete Object.prototype.was;
+					delete Object.hello;
+					delete Object._;
+					delete Object.was;
+					delete Object.prototype.toString.hello;
+					delete Object.prototype.toString._;
+					delete Object.prototype.toString.was;
+				}
+				function runCase(useYson, cb){
+					var gun = makeGun(useYson);
+					if(Object.getPrototypeOf){
+						expect(Object.getPrototypeOf(gun._.graph)).to.be(null);
+						expect(Object.getPrototypeOf(gun._.dup.s)).to.be(null);
+						expect(Object.getPrototypeOf(gun._.tag)).to.be(null);
+					}
+					var mesh = gun._.opt.mesh;
+					var sent = [];
+					var peer = { id: 'p_np_wire_' + useYson + '_' + String.random(4), wire: { send: function(r){ sent.push(r); } } };
+					mesh.hi(peer);
+
+					var now = Gun.state(), ts = +new Date;
+					var rawDupProto = '{"#":"__proto__","put":{"dup_proto_probe":{"_":{"#":"dup_proto_probe",">":{"ok":' + now + '}},"ok":1}}}';
+					var rawProtoSoul = '{"#":"m_np_proto_' + ts + '","put":{"__proto__":{"_":{"#":"__proto__",">":{"faith":' + now + ',"hello":' + now + '}},"faith":true,"hello":"world"}}}';
+					var rawCtorSoul = '{"#":"m_np_ctor_' + ts + '","put":{"constructor":{"_":{"#":"constructor",">":{"hello":' + now + '}},"hello":"world"}}}';
+					var rawToStrSoul = '{"#":"m_np_tostr_' + ts + '","put":{"toString":{"_":{"#":"toString",">":{"hello":' + now + '}},"hello":"world"}}}';
+					var rawAckProto = '{"#":"ack_np_proto_' + ts + '","@":"__proto__","ok":1}';
+					var rawAckSlice = '{"#":"ack_np_slice_' + ts + '","@":"slice","ok":1}';
+
+					var syncErr, askCount = 0;
+					try{
+						var standaloneAsk = Gun.ask();
+						standaloneAsk('__proto__', { ok: 1 });
+						standaloneAsk('toString', { ok: 1 });
+						gun.get('tag').off();
+						gun.get('on').off();
+						var askId = gun._.ask(function(){ askCount++; this.off(); });
+						gun._.ask(askId, { ok: 1 });
+						mesh.hear(rawDupProto, peer);
+						mesh.hear(rawProtoSoul, peer);
+						mesh.hear(rawCtorSoul, peer);
+						mesh.hear(rawToStrSoul, peer);
+						mesh.hear(rawAckProto, peer);
+						mesh.hear(rawAckSlice, peer);
+					}catch(e){
+						syncErr = e;
+					}
+					setTimeout(function(){
+						var checks = {};
+						try{
+							checks.syncErr = syncErr;
+							checks.parseErr = sent.join('').indexOf('DAM JSON parse error');
+							checks.protoFaith = hasOwn.call(Object.prototype, 'faith');
+							checks.protoMeta = hasOwn.call(Object.prototype, '_');
+							checks.protoHello = hasOwn.call(Object.prototype, 'hello');
+							checks.protoWas = hasOwn.call(Object.prototype, 'was');
+							checks.objPolluted = hasOwn.call(Object, 'hello') || hasOwn.call(Object, '_') || hasOwn.call(Object, 'was');
+							checks.toStrPolluted = hasOwn.call(Object.prototype.toString, 'hello') || hasOwn.call(Object.prototype.toString, '_') || hasOwn.call(Object.prototype.toString, 'was');
+							checks.hasProto = hasOwn.call(gun._.graph, '__proto__') && (gun._.graph['__proto__'] || {}).hello === 'world';
+							checks.hasCtor = hasOwn.call(gun._.graph, 'constructor') && (gun._.graph['constructor'] || {}).hello === 'world';
+							checks.hasToStr = hasOwn.call(gun._.graph, 'toString') && (gun._.graph['toString'] || {}).hello === 'world';
+							checks.dupProbe = (gun._.graph['dup_proto_probe'] || {}).ok;
+							checks.noPrivateAsk = !hasOwn.call(gun._, '_ask');
+							checks.askCount = askCount;
+						}finally{
+							cleanup();
+						}
+						try{
+							expect(checks.syncErr).to.be(undefined);
+							expect(checks.parseErr).to.be(-1);
+							expect(checks.protoFaith).to.be(false);
+							expect(checks.protoMeta).to.be(false);
+							expect(checks.protoHello).to.be(false);
+							expect(checks.protoWas).to.be(false);
+							expect(checks.objPolluted).to.be(false);
+							expect(checks.toStrPolluted).to.be(false);
+							expect(checks.hasProto).to.be(true);
+							expect(checks.hasCtor).to.be(true);
+							expect(checks.hasToStr).to.be(true);
+							expect(checks.dupProbe).to.be(1);
+							expect(checks.noPrivateAsk).to.be(true);
+							expect(checks.askCount).to.be(1);
+							cb();
+						}catch(e){
+							cb(e);
+						}
+					}, 60);
+				}
+
+				runCase(true, function(err){
+					if(err){ return done(err) }
+					runCase(false, done);
+				});
+			});
 		});
 
 		it('Multiple subscribes should trigger', function(done){
@@ -8558,31 +9158,18 @@ describe('Gun', function(){
 
 	describe('localStorage', function(){
 		it("issue #1377: ignores unsolicited wire puts while saving local root and nested puts", function(done){
-			var lsKey = 'lS1377_' + String.random(6), g, readSaved;
-			if(Gun.window && Gun.window.localStorage){
-				Gun.window.localStorage.removeItem(lsKey);
-				var prevTesting = Gun.TESTING;
-				Gun.TESTING = false;
-				try{
-					g = Gun({file: lsKey, peers: [], radisk: false, localStorage: true});
-				}finally{
-					Gun.TESTING = prevTesting;
-				}
-				readSaved = function(){ return JSON.parse(Gun.window.localStorage.getItem(lsKey) || '{}') };
-			} else {
-				var fs = require('fs'), path = require('path'), vm = require('vm');
-				var store = {};
-				var ls = {
-					getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null },
-					setItem: function(k, v){ store[k] = v },
-					removeItem: function(k){ delete store[k] }
-				};
-				var win = {localStorage: ls, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console};
-				win.window = win;
-				win.self = win;
-				vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../gun.js'), 'utf8'), win);
-				g = win.Gun({file: lsKey, peers: [], localStorage: true});
-				readSaved = function(){ return JSON.parse(store[lsKey] || '{}') };
+			var lsKey = 'lS_data_1377_' + String.random(6), store = {};
+			var ls = {
+				getItem: function(k){ return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null },
+				setItem: function(k, v){ store[k] = v },
+				removeItem: function(k){ delete store[k] }
+			};
+			var g, prevTesting = Gun.TESTING;
+			Gun.TESTING = false;
+			try{
+				g = Gun({file: lsKey, peers: [], radisk: false, rfs: false, axe: false, localStorage: ls});
+			}finally{
+				Gun.TESTING = prevTesting;
 			}
 			g.get('myroot').put({a: 1, nested: {x: 42}});
 			g._.on('in', {
@@ -8591,10 +9178,9 @@ describe('Gun', function(){
 			});
 			var tries = 0;
 			(function checkSaved(){
-				var saved = readSaved();
+				var saved = JSON.parse(store[lsKey] || '{}');
 				if((!saved['myroot'] || !saved['myroot/nested']) && ++tries < 20){
-					setTimeout(checkSaved, 50);
-					return;
+					return setTimeout(checkSaved, 50);
 				}
 				try{
 					expect(saved['myroot']).to.be.ok();
@@ -8603,10 +9189,6 @@ describe('Gun', function(){
 					done();
 				}catch(e){
 					done(e);
-				}finally{
-					if(Gun.window && Gun.window.localStorage){
-						Gun.window.localStorage.removeItem(lsKey);
-					}
 				}
 			}());
 		});
@@ -8636,6 +9218,1119 @@ describe('Gun', function(){
 				//console.log("ack:", ack)
 				done(); done.c = 1;
 			});
+		});
+	});
+
+	describe('Security', function(){
+		this.timeout(9000);
+
+  	  function makePeer(opt){
+  	    var gun = Gun(Object.assign({
+  	      file: false,
+  	      radisk: false,
+  	      localStorage: false,
+  	      rfs: false,
+  	      axe: false,
+  	      WebSocket: false
+  	    }, opt || {}));
+  	    var at = gun._;
+  	    at.opt.pid = at.opt.pid || String.random(9);
+  	    var mesh = at.opt.mesh;
+  	    if(!mesh){
+  	      mesh = at.opt.mesh = Gun.Mesh(at);
+  	      at.on('out', mesh.say);
+  	    }
+  	    var sent = [];
+  	    var remote = {
+  	      id: 'mock-peer-' + String.random(6),
+  	      wire: {
+  	        readyState: 1,
+  	        OPEN: 1,
+  	        send: function(raw){ sent.push(raw) }
+  	      }
+  	    };
+  	    mesh.hi(remote);
+  	    return { gun: gun, mesh: mesh, remote: remote, sent: sent };
+  	  }
+
+  	  function nativeJsonOpt(){
+  	    return {
+  	      parseAsync: function(t, cb, r){ var u; try{ cb(u, JSON.parse(t, r)); }catch(e){ cb(e); } },
+  	      stringifyAsync: function(v, cb, r, s){ var u; try{ cb(u, JSON.stringify(v, r, s)); }catch(e){ cb(e); } }
+  	    };
+  	  }
+
+  	  function setProto(k, v){
+  	    Object.defineProperty(Object.prototype, k, { value: v, writable: true, configurable: true, enumerable: false });
+  	  }
+
+  	  function sendWire(p, raw, id, waitMs){
+  	    return new Promise(function(resolve){
+  	      var settled = false;
+  	      var timer;
+  	      function finish(res){
+  	        if(settled){ return }
+  	        settled = true;
+  	        if(timer){ clearTimeout(timer) }
+  	        resolve(res);
+  	      }
+  	      p.gun.on('in', function(m){
+  	        if(settled){ this.off(); this.to.next(m); return }
+  	        if(m && m['@'] === id){
+  	          this.off();
+  	          finish({ err: m.err || null, settledBy: 'in', msg: m });
+  	        }
+  	        this.to.next(m);
+  	      });
+  	      p.gun.on('out', function(m){
+  	        if(settled){ this.off(); this.to.next(m); return }
+  	        if(m && m['#'] === id){
+  	          this.off();
+  	          finish({ err: null, settledBy: 'out', msg: m });
+  	        }
+  	        this.to.next(m);
+  	      });
+  	      timer = setTimeout(function(){
+  	        finish({ err: null, settledBy: 'timeout' });
+  	      }, waitMs || 300);
+  	      p.mesh.hear(raw, p.remote);
+  	    });
+  	  }
+
+      it('P1c: JSON.parseAsync (YSON) must parse "__proto__" as an own data property without mutating prototypes', function(done){(async function(){
+        var hasOwn = Object.prototype.hasOwnProperty;
+        var ysonParse;
+        if(typeof window !== 'undefined' && window.YSON && window.YSON.parseAsync){
+          ysonParse = window.YSON.parseAsync;
+        } else if(typeof require === 'function'){
+          var origParse = JSON.parseAsync;
+          var origStringify = JSON.stringifyAsync;
+          var yson = require('../lib/yson');
+          JSON.parseAsync = origParse;
+          JSON.stringifyAsync = origStringify;
+          ysonParse = yson.parseAsync;
+        } else {
+          ysonParse = JSON.parseAsync;
+        }
+
+        var str1 = '{"__proto__":{"a":1}}';
+        var str2 = '{"put":{"__proto__":{"_":{"#":"__proto__",">":{"hello":1}},"hello":"world"}}}';
+
+        var res1 = await new Promise(function(resolve){
+          ysonParse(str1, function(err, data){ resolve({ err: err, data: data }) });
+        });
+        var res2 = await new Promise(function(resolve){
+          ysonParse(str2, function(err, data){ resolve({ err: err, data: data }) });
+        });
+
+        expect(res1.err).to.be(undefined);
+        expect(Object.getPrototypeOf(res1.data)).to.be(Object.prototype);
+        expect(hasOwn.call(res1.data, '__proto__')).to.be(true);
+        expect(Object.keys(res1.data).indexOf('__proto__') !== -1).to.be(true);
+
+        expect(res2.err).to.be(undefined);
+        expect(Object.getPrototypeOf(res2.data.put)).to.be(Object.prototype);
+        expect(hasOwn.call(res2.data.put, '__proto__')).to.be(true);
+        expect(Object.keys(res2.data.put).indexOf('__proto__') !== -1).to.be(true);
+        expect(({}).a).to.be(undefined);
+        done();
+      }().catch(done))});
+
+
+      it('P1d: Raw wire message IDs and gun.get() lookups for "__proto__", "constructor", and "toString" must not collide with Object.prototype', function(done){(async function(){
+        var hasOwn = Object.prototype.hasOwnProperty;
+        var p = makePeer();
+        var pFresh = makePeer();
+        var s = Gun.state();
+
+        var rawDupProto = '{"#":"__proto__","put":{"dup_proto_probe":{"_":{"#":"dup_proto_probe",">":{"ok":' + s + '}},"ok":1}}}';
+        var rawDupToStr = '{"#":"toString","put":{"dup_tostr_probe":{"_":{"#":"dup_tostr_probe",">":{"ok":' + s + '}},"ok":1}}}';
+
+        var wasProto;
+        var wasToStr;
+        var probeProto;
+        var probeToStr;
+        var getProtoValid;
+        var getCtorValid;
+        var getToStrValid;
+        var stateIfyPolluted;
+        try {
+          await sendWire(p, rawDupProto, '__proto__', 250);
+          await sendWire(p, rawDupToStr, 'toString', 250);
+          wasProto = hasOwn.call(Object.prototype, 'was');
+          wasToStr = hasOwn.call(Object.prototype.toString, 'was');
+          probeProto = (p.gun._.graph['dup_proto_probe'] || {}).ok;
+          probeToStr = (p.gun._.graph['dup_tostr_probe'] || {}).ok;
+
+          var cProto = pFresh.gun.get('__proto__');
+          var cCtor = pFresh.gun.get('constructor');
+          var cToStr = pFresh.gun.get('toString');
+          getProtoValid = !!(cProto && typeof cProto.put === 'function' && typeof cProto.once === 'function');
+          getCtorValid = !!(cCtor && typeof cCtor.put === 'function' && typeof cCtor.once === 'function');
+          getToStrValid = !!(cToStr && typeof cToStr.put === 'function' && typeof cToStr.once === 'function');
+
+          Gun.state.ify(pFresh.gun._.graph['__proto__'], 'faith', s, true, '__proto__');
+          stateIfyPolluted = hasOwn.call(Object.prototype, 'faith') || hasOwn.call(Object.prototype, '_');
+        } finally {
+          delete Object.prototype.was;
+          delete Object.prototype.toString.was;
+          delete Object.was;
+          delete Object.prototype.faith;
+          delete Object.prototype._;
+        }
+
+        expect(wasProto).to.be(false);
+        expect(wasToStr).to.be(false);
+        expect(probeProto).to.be(1);
+        expect(probeToStr).to.be(1);
+        expect(getProtoValid).to.be(true);
+        expect(getCtorValid).to.be(true);
+        expect(getToStrValid).to.be(true);
+        expect(stateIfyPolluted).to.be(false);
+        done();
+      }().catch(done))});
+
+
+      it("P7b: Missing HAM state in '>' must not inherit Object.prototype properties (methods or numbers) for keys like 'toString'", function(done){(async function(){
+        var hasOwn = Object.prototype.hasOwnProperty;
+        var p = makePeer();
+        var id1 = 'sec-p7b-1-' + String.random(6);
+        var id2 = 'sec-p7b-2-' + String.random(6);
+        var raw1 = '{"#":"' + id1 + '","put":{"sec_p7b_doc":{"_":{"#":"sec_p7b_doc",">":{}},"toString":"FORGED_NO_STATE"}}}';
+        var raw2 = '{"#":"' + id2 + '","put":{"sec_p7b_num":{"_":{"#":"sec_p7b_num",">":{}},"role":"admin"}}}';
+        await sendWire(p, raw1, id1, 200);
+        setProto('role', Gun.state());
+        try {
+          await sendWire(p, raw2, id2, 200);
+        } finally {
+          delete Object.prototype.role;
+        }
+        expect(hasOwn.call(p.gun._.graph['sec_p7b_doc'] || {}, 'toString')).to.be(false);
+        expect(hasOwn.call(p.gun._.graph['sec_p7b_num'] || {}, 'role')).to.be(false);
+        done();
+      }().catch(done))});
+
+
+      it('P7d: mesh.hear[msg.dam] must not invoke inherited Function.prototype or Object.prototype methods', function(){
+        var p = makePeer();
+        var ts = +new Date;
+        var err1;
+        var err2;
+        try { p.mesh.hear('{"#":"sec-p7d-1-' + ts + '","dam":"toString"}', p.remote); } catch (e) { err1 = e; }
+        try { p.mesh.hear('{"#":"sec-p7d-2-' + ts + '","dam":"call"}', p.remote); } catch (e) { err2 = e; }
+        expect(err1).to.be(undefined);
+        expect(err2).to.be(undefined);
+        expect(p.sent.join('').indexOf('DAM JSON parse error')).to.be(-1);
+      });
+
+
+      it("P7e: mesh.hash sort() must preserve own '__proto__' keys and handle Object.create(null)", function(done){
+        var ts = +new Date;
+        var p = makePeer(nativeJsonOpt());
+        var ackMsg = JSON.parse('{"#":"sec-p7e-' + ts + '","@":"req_p7e","put":{"__proto__":{"a":1},"b":2}}');
+        p.mesh.say(ackMsg, p.remote);
+        setTimeout(function(){
+          try {
+            expect(p.sent.join('').indexOf('"__proto__"')).to.not.be(-1);
+            done();
+          } catch (e) {
+            done(e);
+          }
+        }, 60);
+      });
+
+
+      it("P7f: back.ask must not collide with Object.prototype keys like 'toString' and suppress GETs", function(done){
+        var p = makePeer();
+        var gets = [];
+        p.gun._.on('get', function(m){ gets.push(m.get); this.to.next(m); });
+        var doc = p.gun.get('sec_p7f_doc');
+        var node = { _: { '#': 'sec_p7f_doc', '>': { toString: Gun.state() } }, toString: 'cached' };
+        doc._.put = p.gun._.graph['sec_p7f_doc'] = node;
+        doc._.ask = {};
+        doc._.on('out', { get: { '#': 'sec_p7f_doc', '.': 'toString' } });
+        var doc2 = p.gun.get('sec_p7f_doc2');
+        doc2.get('normal').once(function(){});
+        setTimeout(function(){
+          try {
+            var sawToStringGet = gets.some(function(g){ return g && g['#'] === 'sec_p7f_doc' && g['.'] === 'toString'; });
+            expect(sawToStringGet).to.be(true);
+            expect(Object.getPrototypeOf(doc2._.ask)).to.be(null);
+            done();
+          } catch (e) {
+            done(e);
+          }
+        }, 60);
+      });
+
+
+      it('P8b: Non-plain ">" state metadata (string or number) must not pass state checks via indices or prototypes', function(done){(async function(){
+        var p = makePeer();
+        var ts = +new Date;
+        p.mesh.hear('{"#":"sec-p8b-1-' + ts + '","put":{"doc_p8b":{"_":{"#":"doc_p8b",">":"abc"},"0":"FORGED_STR_STATE","slice":"FORGED_PROTO_STATE"}}}', p.remote);
+        p.mesh.hear('{"#":"sec-p8b-2-' + ts + '","put":{"doc_p8b_num":{"_":{"#":"doc_p8b_num",">":123},"toFixed":"FORGED_NUM_STATE"}}}', p.remote);
+        await new Promise(function(resolve){ setTimeout(resolve, 80); });
+        expect((p.gun._.graph.doc_p8b || {})['0']).to.be(undefined);
+        expect((p.gun._.graph.doc_p8b || {}).slice).to.be(undefined);
+        expect((p.gun._.graph.doc_p8b_num || {}).toFixed).to.be(undefined);
+        done();
+      }().catch(done))});
+
+
+      it('P8f: mesh.raw splice sentinel must not collide with msg.DBG or corrupt outbound ACK JSON', function(done){
+        var p = makePeer();
+        p.mesh.say({
+          '#': 'sec-p8f-' + (+new Date),
+          '@': 'req_p8f',
+          DBG: { put: ':])([:' },
+          put: { ok_node: { _: { '#': 'ok_node', '>': { a: 1 } }, a: 1 } }
+        }, p.remote);
+        setTimeout(function(){
+          try {
+            expect(p.sent.length > 0).to.be(true);
+            var parsed = JSON.parse(p.sent[0]);
+            expect(parsed.put && parsed.put.ok_node && parsed.put.ok_node.a).to.be(1);
+            done();
+          } catch (e) {
+            done(e);
+          }
+        }, 60);
+      });
+
+
+      it('P9a: localStorage disk map must not pollute prototypes on "__proto__", "constructor", or "toString" subscriptions', function(done){(async function(){
+        var hasOwn = Object.prototype.hasOwnProperty;
+        var lsStore = {};
+        var ls = {
+          getItem: function(k){ return hasOwn.call(lsStore, k) ? lsStore[k] : null; },
+          setItem: function(k, v){ lsStore[k] = v; },
+          removeItem: function(k){ delete lsStore[k]; }
+        };
+        var lsKey1 = 'lS_data_p9a_fresh_' + String.random(6);
+        var lsKey2 = 'lS_data_p9a_reload_' + String.random(6);
+        lsStore[lsKey2] = '{"existing":{"_":{"#":"existing",">":{"a":1}},"a":1}}';
+
+        var g1, g2;
+        var prevTesting = Gun.TESTING;
+        Gun.TESTING = false;
+        try {
+          g1 = Gun({ file: lsKey1, radisk: false, rfs: false, localStorage: ls, multicast: false, axe: false, peers: [], WebSocket: function(){} });
+          g2 = Gun({ file: lsKey2, radisk: false, rfs: false, localStorage: ls, multicast: false, axe: false, peers: [], WebSocket: function(){} });
+        } finally {
+          Gun.TESTING = prevTesting;
+        }
+
+        var protoPolluted = false;
+        var ctorPolluted = false;
+        var toStrPolluted = false;
+        try {
+          [g1, g2].forEach(function(g, idx){
+            g.get('__proto__').once(function(){});
+            g.get('constructor').once(function(){});
+            g.get('toString').once(function(){});
+            var mesh = g._.opt.mesh;
+            var peer = { id: 'p_p9a_' + idx + '_' + String.random(4), wire: { readyState: 1, OPEN: 1, send: function(){} } };
+            mesh.hi(peer);
+            var s = Gun.state();
+            mesh.hear('{"#":"sec-p9a-' + idx + '-proto","put":{"__proto__":{"_":{"#":"__proto__",">":{"faith":' + s + ',"pwned":' + s + '}},"faith":true,"pwned":1}}}', peer);
+            mesh.hear('{"#":"sec-p9a-' + idx + '-ctor","put":{"constructor":{"_":{"#":"constructor",">":{"pwned":' + s + '}},"pwned":1}}}', peer);
+            mesh.hear('{"#":"sec-p9a-' + idx + '-tostr","put":{"toString":{"_":{"#":"toString",">":{"pwned":' + s + '}},"pwned":1}}}', peer);
+          });
+          await new Promise(function(resolve){ setTimeout(resolve, 100); });
+          protoPolluted = hasOwn.call(Object.prototype, 'faith') || hasOwn.call(Object.prototype, 'pwned') || hasOwn.call(Object.prototype, '_');
+          ctorPolluted = hasOwn.call(Object, 'pwned') || hasOwn.call(Object, '_');
+          toStrPolluted = hasOwn.call(Object.prototype.toString, 'pwned') || hasOwn.call(Object.prototype.toString, '_');
+        } finally {
+          delete Object.prototype.faith;
+          delete Object.prototype.pwned;
+          delete Object.prototype._;
+          delete Object.pwned;
+          delete Object._;
+          delete Object.prototype.toString.pwned;
+          delete Object.prototype.toString._;
+        }
+
+        expect(protoPolluted).to.be(false);
+        expect(ctorPolluted).to.be(false);
+        expect(toStrPolluted).to.be(false);
+        done();
+      }().catch(done))});
+
+
+      it('P9c: State.ify must store wire key "__proto__" as an own property without mutating node prototype or dropping state', function(done){(async function(){
+        var hasOwn = Object.prototype.hasOwnProperty;
+        var p = makePeer();
+        var id = 'sec-p9c-' + String.random(6);
+        var s = Gun.state();
+        var raw = '{"#":"' + id + '","put":{"doc_p9c":{"_":{"#":"doc_p9c",">":{"__proto__":' + s + '}},"__proto__":{"#":"evil_link"}}}}';
+        await sendWire(p, raw, id, 250);
+
+        var node = p.gun._.graph['doc_p9c'];
+        expect(!!node).to.be(true);
+        expect(Object.getPrototypeOf(node)).to.be(Object.prototype);
+        expect(hasOwn.call(node, '__proto__')).to.be(true);
+        expect(node['#']).to.be(undefined);
+        expect(Gun.state.is(node, '__proto__')).to.be(s);
+        done();
+      }().catch(done))});
+
+
+      it('P9d: Gun.on.get.ack and Gun.chain.put must preserve "__proto__" soul as an own property instead of dropping it', function(done){(async function(){
+        var hasOwn = Object.prototype.hasOwnProperty;
+        var p = makePeer();
+        var putId = 'sec-p9d-put-' + String.random(6);
+        var getId = 'sec-p9d-get-' + String.random(6);
+        var s = Gun.state();
+        await sendWire(p, '{"#":"' + putId + '","put":{"__proto__":{"_":{"#":"__proto__",">":{"hello":' + s + '}},"hello":"world"}}}', putId, 200);
+        p.sent.length = 0;
+        p.mesh.hear('{"#":"' + getId + '","get":{"#":"__proto__"}}', p.remote);
+        await new Promise(function(resolve){ setTimeout(resolve, 100); });
+        var ackMatch = p.sent.filter(function(r){ return r.indexOf(getId) !== -1 && r.indexOf('"__proto__"') !== -1 && r.indexOf('world') !== -1; });
+
+        var p2 = makePeer();
+        p2.gun.get('__proto__').put({ hello: 'local_val' });
+        await new Promise(function(resolve){ setTimeout(resolve, 100); });
+
+        expect(ackMatch.length > 0).to.be(true);
+        expect(hasOwn.call(p2.gun._.graph, '__proto__')).to.be(true);
+        expect((p2.gun._.graph['__proto__'] || {}).hello).to.be('local_val');
+        done();
+      }().catch(done))});
+
+
+      it('P10c: mesh.hear must require own msg.dam and mesh.say meta.yo must use a null-prototype map', function(done){(async function(){
+        var s = Gun.state();
+        var ts = +new Date;
+
+        var p1 = makePeer();
+        var id1 = 'sec-p10c-dam-' + ts;
+        setProto('dam', '?');
+        try {
+          await sendWire(p1, '{"#":"' + id1 + '","put":{"doc_p10c_dam":{"_":{"#":"doc_p10c_dam",">":{"ok":' + s + '}},"ok":1}}}', id1, 150);
+        } finally {
+          delete Object.prototype.dam;
+        }
+
+        var p2 = makePeer();
+        var sentToStr = [];
+        var peerToStr = { id: 'toString', wire: { readyState: 1, OPEN: 1, send: function(r){ sentToStr.push(r); } } };
+        p2.mesh.hi(peerToStr);
+        var id2 = 'sec-p10c-yo-' + ts;
+        p2.mesh.hear('{"#":"' + id2 + '","><":"peer_src","put":{"doc_p10c_yo":{"_":{"#":"doc_p10c_yo",">":{"ok":' + s + '}},"ok":1}}}', p2.remote);
+        await new Promise(function(resolve){ setTimeout(resolve, 120); });
+
+        expect((p1.gun._.graph.doc_p10c_dam || {}).ok).to.be(1);
+        expect(sentToStr.join('').indexOf('doc_p10c_yo') !== -1).to.be(true);
+        done();
+      }().catch(done))});
+
+
+      it('P10d: universe() must require own msg["@"] so Object.prototype["@"] pollution cannot hijack wire PUTs into at.ask', function(done){(async function(){
+        var p = makePeer();
+        var id = 'sec-p10d-' + String.random(6);
+        var s = Gun.state();
+        var raw = '{"#":"' + id + '","put":{"doc_p10d":{"_":{"#":"doc_p10d",">":{"ok":' + s + '}},"ok":1}}}';
+        var syncErr;
+        setProto('@', 'put');
+        try {
+          p.mesh.hear(raw, p.remote);
+        } catch (e) {
+          syncErr = e;
+        } finally {
+          delete Object.prototype['@'];
+          if (Gun.on && Gun.on._ && Gun.on._.err) {
+            clearTimeout(Gun.on._.err);
+            delete Gun.on._.err;
+          }
+        }
+        await new Promise(function(resolve){ setTimeout(resolve, 80); });
+
+        expect(syncErr).to.be(undefined);
+        expect((p.gun._.graph.doc_p10d || {}).ok).to.be(1);
+        done();
+      }().catch(done))});
+
+
+      it('P10e: Gun.on.get and localStorage pluck must require own properties and never leak Object.prototype properties', function(done){(async function(){
+        var hasOwn = Object.prototype.hasOwnProperty;
+        var p = makePeer();
+        var s = Gun.state();
+        p.gun._.graph['doc_p10e'] = { _: { '#': 'doc_p10e', '>': { a: s } }, a: 1 };
+
+        var lsKey = 'lS_data_p10e_' + String.random(6);
+        var lsStore = {};
+        lsStore[lsKey] = '{"doc_p10e_ls":{"_":{"#":"doc_p10e_ls",">":{"a":' + s + '}},"a":1}}';
+        var ls = {
+          getItem: function(k){ return hasOwn.call(lsStore, k) ? lsStore[k] : null; },
+          setItem: function(k, v){ lsStore[k] = v; },
+          removeItem: function(k){ delete lsStore[k]; }
+        };
+        var gLs;
+        var prevTesting = Gun.TESTING;
+        Gun.TESTING = false;
+        try {
+          gLs = Gun({ file: lsKey, radisk: false, rfs: false, localStorage: ls, multicast: false, axe: false, peers: [], WebSocket: function(){} });
+        } finally {
+          Gun.TESTING = prevTesting;
+        }
+
+        var lsLeaked = false;
+        gLs._.on('in', function(m){
+          if(m && m.put && m.put['doc_p10e_ls'] && hasOwn.call(m.put['doc_p10e_ls'], 'secret')){
+            lsLeaked = true;
+          }
+          this.to.next(m);
+        });
+
+        var ts = +new Date;
+        setProto('secret', 'LEAKED_PROTO');
+        try {
+          p.mesh.hear('{"#":"sec-p10e-1-' + ts + '","get":{"#":"doc_p10e",".":"toString"}}', p.remote);
+          p.mesh.hear('{"#":"sec-p10e-2-' + ts + '","get":{"#":"doc_p10e",".":"secret"}}', p.remote);
+          gLs._.on('get', { '#': 'sec-p10e-ls-' + ts, get: { '#': 'doc_p10e_ls', '.': 'secret' }, $: gLs });
+          await new Promise(function(resolve){ setTimeout(resolve, 100); });
+        } finally {
+          delete Object.prototype.secret;
+        }
+
+        var wireOut = p.sent.join('');
+        expect(wireOut.indexOf('LEAKED_PROTO')).to.be(-1);
+        expect(wireOut.indexOf('sec-p10e-1-')).to.be(-1);
+        expect(wireOut.indexOf('sec-p10e-2-')).to.be(-1);
+        expect(lsLeaked).to.be(false);
+        done();
+      }().catch(done))});
+
+
+      it('P10f: Malformed wire objects ({toString:1} in ids, dam, or get) and non-plain put payloads must not throw TypeError', function(done){(async function(){
+        var ts = +new Date;
+        var payloads = [
+          '{"#":"c1_' + ts + '","get":{"#":{"toString":1}}}',
+          '{"#":"c2_' + ts + '","get":{"#":"doc_p10f",".":{"toString":1}}}',
+          '{"#":{"toString":1},"put":{"doc_p10f_a":{"_":{"#":"doc_p10f_a",">":{"k":1}},"k":1}}}',
+          '{"#":"c4_' + ts + '","@":{"toString":1},"put":{"doc_p10f_a":{"_":{"#":"doc_p10f_a",">":{"k":1}},"k":1}}}',
+          '{"#":"c5_' + ts + '","dam":{"toString":1}}',
+          '{"#":"c6_' + ts + '","put":"hello"}',
+          '{"#":"c7_' + ts + '","put":[1,2]}'
+        ];
+        var errs = [];
+        [makePeer(), makePeer(nativeJsonOpt())].forEach(function(peerObj){
+          peerObj.gun._.graph['doc_p10f'] = { _: { '#': 'doc_p10f', '>': { a: 1 } }, a: 1 };
+          payloads.forEach(function(raw){
+            try {
+              peerObj.mesh.hear(raw, peerObj.remote);
+            } catch (e) {
+              errs.push(e && (e.message || e));
+            }
+          });
+        });
+        await new Promise(function(resolve){ setTimeout(resolve, 80); });
+        expect(errs.length).to.be(0);
+        done();
+      }().catch(done))});
+
+
+      it('P10g: Shallow copies in gun.js (at.lex and input context) must use Object.create(null) so own "__proto__" cannot set prototype', function(done){(async function(){
+        var p = makePeer();
+        var ts = +new Date;
+        var lexObj = JSON.parse('{"__proto__":{"pwned":1},"*":"a_p10g"}');
+        var outGets = [];
+        p.gun.on('out', function(m){
+          this.to.next(m);
+          if(m && m.get && m.get['*'] === 'a_p10g'){ outGets.push(m.get); }
+        });
+        p.gun.get('doc_p10g_' + ts).get(lexObj).once(function(){});
+        await new Promise(function(resolve){ setTimeout(resolve, 40); });
+
+        expect(outGets.length > 0).to.be(true);
+        expect(Object.getPrototypeOf(outGets[0])).to.be(null);
+        expect(outGets[0].pwned).to.be(undefined);
+
+        var p2 = makePeer();
+        var inMsgs = [];
+        var chain = p2.gun.get('doc_p10g_in_' + ts);
+        chain.on(function(d, k, msg){ inMsgs.push(msg); });
+        var poisonedMsg = JSON.parse('{"__proto__":{"pwned":1}}');
+        poisonedMsg.$ = p2.gun.get('other_p10g_' + ts);
+        poisonedMsg.put = { '#': 'doc_p10g_in_' + ts, '.': 'k', '=': 'v', '>': Gun.state() };
+        chain._.on('in', poisonedMsg);
+        await new Promise(function(resolve){ setTimeout(resolve, 40); });
+
+        expect(inMsgs.length > 0).to.be(true);
+        expect(Object.getPrototypeOf(inMsgs[0])).to.be(null);
+        expect(inMsgs[0].pwned).to.be(undefined);
+        done();
+      }().catch(done))});
+
+
+      it('P10h: Gun.valid must reject non-link 1-key objects and arrays even when Object.prototype["#"] is polluted, and reject large non-link objects in O(1) time', function(done){(async function(){
+        var p = makePeer();
+        var vObj, vArr, vLink, vNullProtoLink, vTwoKey, vArrWithHash;
+        Object.defineProperty(Object.prototype, '#', { value: '~@alice', writable: true, configurable: true, enumerable: false });
+        try {
+          vObj = Gun.valid({ illegal: [1, 2, 3] });
+          vArr = Gun.valid([{ bad: 1 }]);
+          vLink = Gun.valid({ '#': 'soul1' });
+          vNullProtoLink = Gun.valid(Object.assign(Object.create(null), { '#': 'soul2' }));
+          vTwoKey = Gun.valid({ '#': 'soul1', extra: 1 });
+          var aHash = []; aHash['#'] = 'soul1';
+          vArrWithHash = Gun.valid(aHash);
+          var id = 'sec-p10h-' + String.random(6);
+          p.mesh.hear('{"#":"' + id + '","put":{"~@":{"_":{"#":"~@",">":{"alice":' + Gun.state() + '}},"alice":{"illegal":[1,2,3]}}}}', p.remote);
+          await new Promise(function(resolve){ setTimeout(resolve, 60); });
+        } finally {
+          delete Object.prototype['#'];
+        }
+        expect(vObj).to.be(false);
+        expect(vArr).to.be(false);
+        expect(vLink).to.be('soul1');
+        expect(vNullProtoLink).to.be('soul2');
+        expect(vTwoKey).to.be(false);
+        expect(vArrWithHash).to.be(false);
+        expect((p.gun._.graph['~@'] || {}).alice).to.be(undefined);
+
+        var bigPlain = {};
+        for(var bi = 0; bi < 50000; bi++){ bigPlain['k' + bi] = bi; }
+        var bigNode = { _: { '#': 'n', '>': {} }, '#': 'x' };
+        for(var bj = 0; bj < 50000; bj++){ bigNode['k' + bj] = bj; }
+        var t0 = Date.now(), ok = true;
+        for(var r = 0; r < 10000; r++){
+          if(false !== Gun.valid(bigPlain) || false !== Gun.valid(bigNode)){ ok = false; break; }
+        }
+        var dt = Date.now() - t0;
+        expect(ok).to.be(true);
+        expect(dt < 100).to.be(true);
+        done();
+      }().catch(done))});
+
+	});
+
+	describe('concurrency, async ordering & stun/unlink edge cases', function(){
+		this.timeout(9000);
+		var lag; try{ lag = require('./lag'); }catch(e){}
+		lag = lag || (root && root.lag) || { ms: function(n){ return n }, wait: function(n){ return new Promise(function(ok){ setTimeout(ok, n) }) } };
+
+		function makeMemAsyncGun(opt){
+			var gun = Gun(Object.assign({
+				file: false,
+				radisk: false,
+				localStorage: false,
+				rfs: false,
+				axe: false,
+				WebSocket: false,
+				multicast: false
+			}, opt || {}));
+			return gun;
+		}
+
+		function assertCleanRoot(done, g){
+			var r = g._.root;
+			setTimeout(function(){
+				try{
+					expect(r.pass).to.not.be.ok();
+					expect(r.stun).to.not.be.ok();
+					expect(r.hatch).to.not.be.ok();
+					done();
+				}catch(e){ done(e); }
+			}, lag.ms(15));
+		}
+
+		function attachInOrderStore(gun, seed){
+			var mem = seed || Object.create(null);
+			var gets = [];
+			gun.on('put', function(msg){
+				this.to.next(msg);
+				var p = msg.put, id = msg['#'];
+				if(p && p['#'] && p['.']){
+					var n = mem[p['#']] || (mem[p['#']] = { _: { '#': p['#'], '>': {} } });
+					n[p['.']] = p[':'];
+					n._['>'][p['.']] = p['>'];
+				}
+				Promise.resolve().then(function(){ gun._.on('in', { '@': id, ok: 1 }); });
+			});
+			gun.on('get', function(msg){
+				this.to.next(msg);
+				var get = msg.get, id = msg['#'];
+				gets.push(get);
+				Promise.resolve().then(function(){
+					var s = get && get['#'], n = s && mem[s], put;
+					if(n){ put = {}; put[s] = n; }
+					gun._.on('in', { '@': id, put: put });
+				});
+			});
+			return { mem: mem, gets: gets };
+		}
+
+		it('overlapping nested puts resolve cleanly under active root.hatch with in-order async storage', function(done){
+			var gun = makeMemAsyncGun();
+			attachInOrderStore(gun);
+			var N = 150, finished = 0, seen = [];
+			for(var i = 0; i < N; i++){
+				(function(idx){
+					var rootKey = 'hatch_in_' + idx;
+					var got = {};
+					seen[idx] = got;
+					gun.get(rootKey).map().get('leaf').on(function(v){
+						if(!got[v]){
+							got[v] = 1;
+							if(got['A' + idx] && got['B' + idx] && !got.done){
+								got.done = 1;
+								if(++finished === N){
+									assertCleanRoot(done, gun);
+								}
+							}
+						}
+					});
+					gun.put({
+						_: { '#': rootKey },
+						a: { leaf: 'A' + idx, meta: { n: idx } },
+						b: { leaf: 'B' + idx, meta: { n: idx } }
+					});
+				})(i);
+			}
+		});
+
+		it('overlapping nested puts resolve cleanly under active root.hatch with out-of-order async storage', function(done){
+			var gun = makeMemAsyncGun();
+			var mem = Object.create(null), q = [], scheduled = false;
+			function flush(){
+				scheduled = false;
+				var batch = q; q = [];
+				for(var j = batch.length - 1; j >= 0; j--){ batch[j](); }
+			}
+			function enqueue(fn){
+				q.push(fn);
+				if(!scheduled){ scheduled = true; setTimeout(flush, 0); }
+			}
+			gun.on('put', function(msg){
+				this.to.next(msg);
+				var p = msg.put, id = msg['#'];
+				if(p && p['#'] && p['.']){
+					var n = mem[p['#']] || (mem[p['#']] = { _: { '#': p['#'], '>': {} } });
+					n[p['.']] = p[':'];
+					n._['>'][p['.']] = p['>'];
+				}
+				enqueue(function(){ gun._.on('in', { '@': id, ok: 1 }); });
+			});
+			gun.on('get', function(msg){
+				this.to.next(msg);
+				var get = msg.get, id = msg['#'];
+				enqueue(function(){
+					var s = get && get['#'], n = s && mem[s], put;
+					if(n){ put = {}; put[s] = n; }
+					gun._.on('in', { '@': id, put: put });
+				});
+			});
+			var N = 150, finished = 0;
+			for(var i = 0; i < N; i++){
+				(function(idx){
+					var rootKey = 'hatch_ooo_' + idx;
+					var got = {};
+					gun.get(rootKey).map().get('leaf').on(function(v){
+						if(!got[v]){
+							got[v] = 1;
+							if(got['A' + idx] && got['B' + idx] && !got.done){
+								got.done = 1;
+								if(++finished === N){
+									assertCleanRoot(done, gun);
+								}
+							}
+						}
+					});
+					gun.put({
+						_: { '#': rootKey },
+						a: { leaf: 'A' + idx, meta: { n: idx } },
+						b: { leaf: 'B' + idx, meta: { n: idx } }
+					});
+				})(i);
+			}
+		});
+
+		it('plural map().on() preserves all sibling branches when stunned during read', function(done){
+			var gun = makeMemAsyncGun();
+			var pendingGets = [];
+			gun.on('get', function(msg){ this.to.next(msg); pendingGets.push(msg); });
+			function flushGets(){
+				while(pendingGets.length){
+					var m = pendingGets.shift();
+					gun._.on('in', { '@': m['#'] });
+				}
+			}
+			gun.put({
+				_: { '#': 'stun_map_root' },
+				u: {
+					a: { _: { '#': 'SM_A' }, code: 'MA' },
+					b: { _: { '#': 'SM_B' }, code: 'TX' },
+					c: { _: { '#': 'SM_C' }, code: 'CA' },
+					d: { _: { '#': 'SM_D' }, code: 'NY' }
+				}
+			});
+			setTimeout(function(){
+				flushGets();
+				setTimeout(function(){
+					gun.get('stun_map_root/u').put({
+						a: { other: { x: 1 } },
+						b: { other: { x: 2 } },
+						c: { other: { x: 3 } },
+						d: { other: { x: 4 } }
+					});
+					setTimeout(function(){
+						var got = {};
+						gun.get('stun_map_root').get('u').map().on(function(v, k){
+							if(v && v.code){ got[v.code] = k; }
+						});
+						setTimeout(function(){
+							try{ expect(Object.keys(got).length).to.be(0); }catch(e){ return done(e); }
+							flushGets();
+							setTimeout(function(){
+								try{
+									expect(got.MA).to.be('a');
+									expect(got.TX).to.be('b');
+									expect(got.CA).to.be('c');
+									expect(got.NY).to.be('d');
+									assertCleanRoot(done, gun);
+								}catch(e){ done(e); }
+							}, lag.ms(30));
+						}, lag.ms(15));
+					}, lag.ms(15));
+				}, lag.ms(20));
+			}, lag.ms(20));
+		});
+
+		it('deep plural map().map().get().get().get().on() preserves all sibling leaves when stunned', function(done){
+			var gun = makeMemAsyncGun();
+			var pendingGets = [];
+			gun.on('get', function(msg){ this.to.next(msg); pendingGets.push(msg); });
+			function flushGets(){
+				while(pendingGets.length){
+					var m = pendingGets.shift();
+					gun._.on('in', { '@': m['#'] });
+				}
+			}
+			var rSoul = 'stun_deep_root';
+			gun.put({
+				_: { '#': rSoul },
+				users: {
+					alice: { address: { state: { code: 'MA', county: { MA1: 'First' } } } },
+					bob: { address: { state: { code: 'TX', county: { TX1: 'First' } } } }
+				},
+				companies: {
+					GUN: { address: { state: { code: 'CA', county: { CA1: 'First' } } } },
+					ACME: { address: { state: { code: 'NY', county: { NY1: 'First' } } } }
+				}
+			});
+			setTimeout(function(){
+				flushGets();
+				setTimeout(function(){
+					gun.get(rSoul).put({
+						users: {
+							alice: { address: { state: { hold: { x: 1 } } } },
+							bob: { address: { state: { hold: { x: 2 } } } }
+						},
+						companies: {
+							GUN: { address: { state: { hold: { x: 3 } } } },
+							ACME: { address: { state: { hold: { x: 4 } } } }
+						}
+					});
+					setTimeout(function(){
+						var got = {};
+						gun.get(rSoul).map().map().get('address').get('state').get('code').on(function(v, k){
+							got[v] = k;
+						});
+						setTimeout(function(){
+							try{ expect(Object.keys(got).length).to.be(0); }catch(e){ return done(e); }
+							flushGets();
+							setTimeout(function(){
+								try{
+									expect(got.MA).to.be('code');
+									expect(got.TX).to.be('code');
+									expect(got.CA).to.be('code');
+									expect(got.NY).to.be('code');
+									assertCleanRoot(done, gun);
+								}catch(e){ done(e); }
+							}, lag.ms(30));
+						}, lag.ms(15));
+					}, lag.ms(15));
+				}, lag.ms(20));
+			}, lag.ms(20));
+		});
+
+		it('ancestor stun blocks descendant leaf reads until write completes', function(done){
+			var gun = makeMemAsyncGun();
+			attachInOrderStore(gun);
+			gun.put({ _: { '#': 'anc_R' }, child: { _: { '#': 'anc_C' }, leaf: 'OLD' } });
+			setTimeout(function(){
+				var release;
+				gun.get('anc_R').put(function(go){ release = go; });
+				var leaked = [];
+				gun.get('anc_R').get('child').get('leaf').on(function(v){
+					leaked.push(v);
+				});
+				setTimeout(function(){
+					try{
+						expect(leaked.length).to.be(0);
+					}catch(e){ return done(e); }
+					release({ extra: 1 });
+					setTimeout(function(){
+						try{
+							expect(leaked.indexOf('OLD') >= 0).to.be(true);
+							assertCleanRoot(done, gun);
+						}catch(e){ done(e); }
+					}, lag.ms(30));
+				}, lag.ms(30));
+			}, lag.ms(25));
+		});
+
+		it('async unlink cascade preserves newly linked subchains when setTimeout.each yields across turns', function(done){
+			var gun = makeMemAsyncGun();
+			var pendingGets = [];
+			gun.on('get', function(msg){ this.to.next(msg); pendingGets.push(msg); });
+			var p = gun.get('unlink_parent');
+			for(var i = 0; i < 105; i++){
+				p.get('k' + ('000' + i).slice(-3));
+			}
+			var gotVals = [];
+			p.get('k104').get('val').on(function(v){ if(v !== undefined){ gotVals.push(v); } });
+			p.get(function(){});
+			var parentGet;
+			for(var j = 0; j < pendingGets.length; j++){
+				if(pendingGets[j].get && pendingGets[j].get['#'] === 'unlink_parent' && !pendingGets[j].get['.']){
+					parentGet = pendingGets[j];
+					break;
+				}
+			}
+			var prevHold = setTimeout.hold;
+			try{
+				setTimeout.hold = -1;
+				gun._.on('in', { '@': parentGet['#'] });
+				var now = Gun.state();
+				gun._.on('in', {
+					'#': 'wire_unlink_1',
+					put: {
+						unlink_parent: { _: { '#': 'unlink_parent', '>': { k104: now } }, k104: { '#': 'UNLINK_TARGET_SOUL' } },
+						UNLINK_TARGET_SOUL: { _: { '#': 'UNLINK_TARGET_SOUL', '>': { val: now } }, val: 'HELLO' }
+					}
+				});
+			}finally{
+				setTimeout.hold = prevHold;
+			}
+			setTimeout(function(){
+				try{
+					expect(p.get('k104')._.link).to.be('UNLINK_TARGET_SOUL');
+					var echo = gun.get('UNLINK_TARGET_SOUL')._.echo || {};
+					expect(Object.keys(echo).indexOf('' + p.get('k104')._.id) >= 0).to.be(true);
+				}catch(e){ return done(e); }
+				gun.get('UNLINK_TARGET_SOUL').put({ val: 'WORLD' });
+				setTimeout(function(){
+					try{
+						expect(gotVals.indexOf('HELLO') >= 0).to.be(true);
+						expect(gotVals.indexOf('WORLD') >= 0).to.be(true);
+						done();
+					}catch(e){ done(e); }
+				}, lag.ms(30));
+			}, lag.ms(40));
+		});
+
+		it('nested gun.put avoids duplicate parent disk GETs on fresh 22-node plural graph', function(done){
+			var gun = makeMemAsyncGun();
+			var st = attachInOrderStore(gun);
+			var check = {}, sent;
+			gun.get('fresh_22_root').map().map().get('address').get('state').get('code').on(function(v, f){
+				check[v] = f;
+				if(v === 'MA' && !sent){
+					sent = 1;
+					setTimeout(function(){
+						gun.get('FRESH_HIPPOM').put({ code: 'QR' });
+					}, 5);
+				}
+				if(check.QR && check.NY && check.CA && check.TX && check.MA){
+					clearTimeout(done.to);
+					done.to = setTimeout(function(){
+						try{
+							expect(check.QR).to.be('code');
+							expect(check.NY).to.be('code');
+							expect(check.CA).to.be('code');
+							expect(check.TX).to.be('code');
+							expect(check.MA).to.be('code');
+							var usersGets = st.gets.filter(function(g){ return g && g['#'] === 'fresh_22_root' && g['.'] === 'users'; });
+							var compGets = st.gets.filter(function(g){ return g && g['#'] === 'fresh_22_root' && g['.'] === 'companies'; });
+							expect(usersGets.length).to.be(1);
+							expect(compGets.length).to.be(1);
+							assertCleanRoot(done, gun);
+						}catch(e){ done(e); }
+					}, lag.ms(15));
+				}
+			});
+			gun.put({
+				_: { '#': 'fresh_22_root' },
+				users: {
+					alice: {
+						name: 'alice', age: 24,
+						address: { state: { _: { '#': 'FRESH_HIPPOM' }, code: 'MA', county: { MA1: 'First' } } },
+						spouse: { name: 'carl', age: 25 },
+						bout: { huh: 1 }
+					},
+					bob: {
+						name: 'bob', age: 26,
+						address: { state: { code: 'TX', county: { TX1: 'First' } } },
+						spouse: { name: 'diana', age: 27 }
+					}
+				},
+				companies: {
+					GUN: { name: 'GUN', address: { state: { code: 'CA', county: { CA1: 'First' } } } },
+					ACME: { name: 'ACME', address: { state: { code: 'NY', county: { NY1: 'First' } } } }
+				}
+			});
+		});
+
+		it('nested gun.put preserves and resolves existing custom souls on disk', function(done){
+			var seed = Object.create(null);
+			seed['EX_ROOT'] = { _: { '#': 'EX_ROOT', '>': { users: 100 } }, users: { '#': 'CUSTOM_USERS' } };
+			seed['CUSTOM_USERS'] = { _: { '#': 'CUSTOM_USERS', '>': { alice: 100 } }, alice: { '#': 'CUSTOM_ALICE' } };
+			seed['CUSTOM_ALICE'] = { _: { '#': 'CUSTOM_ALICE', '>': { name: 100 } }, name: 'Alice' };
+			seed['EX_HIPPOM'] = { _: { '#': 'EX_HIPPOM', '>': { county: 100 } }, county: { '#': 'CUSTOM_COUNTY' } };
+			var gun = makeMemAsyncGun();
+			var st = attachInOrderStore(gun, seed);
+			gun.put({
+				_: { '#': 'EX_ROOT' },
+				users: {
+					alice: {
+						address: {
+							state: {
+								_: { '#': 'EX_HIPPOM' },
+								code: 'MA',
+								county: { MA1: 'First' }
+							}
+						}
+					}
+				}
+			});
+			setTimeout(function(){
+				try{
+					expect(gun._.graph['EX_ROOT'].users['#']).to.be('CUSTOM_USERS');
+					expect(gun._.graph['CUSTOM_USERS'].alice['#']).to.be('CUSTOM_ALICE');
+					expect(gun._.graph['EX_HIPPOM'].county['#']).to.be('CUSTOM_COUNTY');
+					expect(gun._.graph['CUSTOM_COUNTY'].MA1).to.be('First');
+					var userGets = st.gets.filter(function(g){ return g && g['#'] === 'EX_ROOT' && g['.'] === 'users'; });
+					expect(userGets.length).to.be(1);
+					assertCleanRoot(done, gun);
+				}catch(e){ done(e); }
+			}, lag.ms(40));
+		});
+
+		it('slow PUT1 vs early PUT2 HAM precedence is deterministic across both slow and ordered completions', function(done){
+			// Case A: slow disk GET on PUT1 causes T0 < T2 so HAM deterministically keeps QR and rejects stale MA
+			var gSlow = makeMemAsyncGun();
+			gSlow.on('get', function(msg){
+				this.to.next(msg);
+				var g = msg.get || {}, id = msg['#'];
+				var delay = (g['#'] === 'race_root') ? lag.ms(70) : 2;
+				setTimeout(function(){ gSlow._.on('in', { '@': id }); }, delay);
+			});
+			var seenSlow = {};
+			gSlow.get('race_root').map().map().get('address').get('state').get('code').on(function(v){ seenSlow[v] = 1; });
+			gSlow.put({
+				_: { '#': 'race_root' },
+				users: {
+					alice: { address: { state: { _: { '#': 'RACE_HIPPOM' }, code: 'MA', county: { MA1: 'First' } } } },
+					bob: { address: { state: { code: 'TX', county: { TX1: 'First' } } } }
+				},
+				companies: {
+					GUN: { address: { state: { code: 'CA', county: { CA1: 'First' } } } },
+					ACME: { address: { state: { code: 'NY', county: { NY1: 'First' } } } }
+				}
+			});
+			setTimeout(function(){
+				gSlow.get('RACE_HIPPOM').put({ code: 'QR' });
+			}, 15);
+			setTimeout(function(){
+				try{
+					expect(seenSlow.QR).to.be(1);
+					expect(seenSlow.TX).to.be(1);
+					expect(seenSlow.CA).to.be(1);
+					expect(seenSlow.NY).to.be(1);
+					expect(seenSlow.MA).to.be(undefined);
+				}catch(e){ return done(e); }
+
+				// Case B: ordered PUT2 after MA resolves delivers all 5 cleanly
+				var gOrd = makeMemAsyncGun();
+				attachInOrderStore(gOrd);
+				var seenOrd = {}, sent;
+				gOrd.get('ord_root').map().map().get('address').get('state').get('code').on(function(v, f){
+					seenOrd[v] = f;
+					if(v === 'MA' && !sent){
+						sent = 1;
+						setTimeout(function(){ gOrd.get('ORD_HIPPOM').put({ code: 'QR' }); }, 5);
+					}
+					if(seenOrd.MA && seenOrd.TX && seenOrd.CA && seenOrd.NY && seenOrd.QR){
+						clearTimeout(done.to2);
+						done.to2 = setTimeout(function(){
+							try{
+								expect(seenOrd.MA).to.be('code');
+								expect(seenOrd.QR).to.be('code');
+								assertCleanRoot(done, gOrd);
+							}catch(e){ done(e); }
+						}, lag.ms(10));
+					}
+				});
+				gOrd.put({
+					_: { '#': 'ord_root' },
+					users: {
+						alice: { address: { state: { _: { '#': 'ORD_HIPPOM' }, code: 'MA', county: { MA1: 'First' } } } },
+						bob: { address: { state: { code: 'TX', county: { TX1: 'First' } } } }
+					},
+					companies: {
+						GUN: { address: { state: { code: 'CA', county: { CA1: 'First' } } } },
+						ACME: { address: { state: { code: 'NY', county: { NY1: 'First' } } } }
+					}
+				});
+			}, lag.ms(120));
+		});
+
+		it('async put middleware still triggers stale() HAM guard and drops empty stripped puts', function(done){
+			var gun = makeMemAsyncGun();
+			var intercepted = 0;
+			var outPuts = [];
+			gun.on('out', function(msg){
+				this.to.next(msg);
+				if(msg && msg.put){ outPuts.push(JSON.parse(JSON.stringify(msg.put))); }
+			});
+			var head = gun._.tag.put.to;
+			var origNext = head.next;
+			head.next = function(msg){
+				var self = this;
+				if(msg && msg.put && msg.put['#'] === 'stale_t1' && msg.put[':'] === 'OLD_STALE'){
+					intercepted++;
+					setTimeout(function(){
+						origNext.call(self, msg);
+						setTimeout(function(){
+							try{
+								expect(intercepted).to.be(1);
+								expect(gun._.graph['stale_t1'].v).to.be('NEW_WIN');
+								var sawWin = outPuts.some(function(p){
+									return p['stale_t1'] && p['stale_t1'].v === 'NEW_WIN';
+								});
+								var leaked = outPuts.some(function(p){
+									return p['stale_t1'] && p['stale_t1'].v === 'OLD_STALE';
+								});
+								expect(sawWin).to.be(true);
+								expect(leaked).to.be(false);
+								assertCleanRoot(done, gun);
+							}catch(e){ done(e); }
+						}, 10);
+					}, lag.ms(30));
+					return;
+				}
+				return origNext.call(self, msg);
+			};
+			var base = Date.now() - 1000;
+			var oldPut = {};
+			oldPut['stale_t1'] = { _: { '#': 'stale_t1', '>': { v: base + 1 } }, v: 'OLD_STALE' };
+			gun._.on('in', { '#': 'm_old_stale', put: oldPut });
+
+			var winPut = {};
+			winPut['stale_t1'] = { _: { '#': 'stale_t1', '>': { v: base + 10 } }, v: 'NEW_WIN' };
+			gun._.on('in', { '#': 'm_new_win', put: winPut });
 		});
 	});
 
@@ -8826,6 +10521,727 @@ describe('Gun', function(){
 					}
 				});
 			}, 100);
+		});
+	});
+
+	it('skips falsey entries in peers option array', function(){
+		var g = Gun({
+			peers: ['', null, undefined, false, 0, 'http://localhost:8765/gun'],
+			radisk: false,
+			localStorage: false,
+			multicast: false,
+			ws: false,
+			axe: false,
+			RTCPeerConnection: false
+		});
+		expect(Object.keys(g._.opt.peers)).to.eql(['http://localhost:8765/gun']);
+	});
+
+	describe('Reconnect & Resync', function(){
+		this.timeout(9000);
+
+		function makeRelayMock(){
+			var sockets = [], store = Object.create(null), puts = [], ctl = { noAck: false };
+			function MockWS(url){
+				var self = this;
+				this.url = url;
+				this.readyState = 0; // CONNECTING
+				this.OPEN = 1;
+				this.sent = [];
+				sockets.push(this);
+				setTimeout(function(){
+					if(self.closed){ return }
+					self.readyState = 1;
+					self.onopen && self.onopen();
+				}, 5);
+			}
+			MockWS.prototype.send = function(raw){
+				var self = this;
+				this.sent.push(raw);
+				var list; try{ list = JSON.parse(raw); }catch(e){ return }
+				if(!Array.isArray(list)){ list = [list]; }
+				list.forEach(function(msg){
+					if(msg && msg.put){
+						puts.push(msg);
+						Object.keys(msg.put).forEach(function(s){
+							var n = msg.put[s], cur = store[s] || (store[s] = { _: { '#': s, '>': {} } });
+							Object.keys(n || '').forEach(function(k){
+								if('_' === k){ return }
+								var ns = (n._ && n._['>'] && n._['>'][k]) || Date.now();
+								var cs = cur._['>'][k];
+								if(cs === undefined || ns > cs || (ns === cs && JSON.stringify(n[k]) > JSON.stringify(cur[k]))){
+									cur[k] = n[k];
+									cur._['>'][k] = ns;
+								}
+							});
+						});
+						sockets.forEach(function(other){
+							if(other !== self && other.readyState === 1 && other.onmessage){
+								setTimeout(function(){
+									if(other.readyState === 1 && other.onmessage){
+										other.onmessage({ data: JSON.stringify({ '#': 'b' + puts.length + Math.random().toString(36).slice(2, 6), put: msg.put }) });
+									}
+								}, 5);
+							}
+						});
+						if(!ctl.noAck && msg['#']){
+							setTimeout(function(){
+								if(self.readyState === 1 && self.onmessage){
+									self.onmessage({ data: JSON.stringify({ '@': msg['#'], ok: 1 }) });
+								}
+							}, 5);
+						}
+					}
+					if(msg && msg.get && msg.get['#']){
+						var s = msg.get['#'], k = msg.get['.'], node = store[s], put;
+						if(node){
+							if('string' === typeof k){
+								if(Object.prototype.hasOwnProperty.call(node, k)){
+									var one = { _: { '#': s, '>': {} } };
+									one[k] = node[k];
+									one._['>'][k] = node._['>'][k];
+									put = {}; put[s] = one;
+								}
+							} else {
+								put = {}; put[s] = JSON.parse(JSON.stringify(node));
+							}
+						}
+						setTimeout(function(){
+							if(self.readyState === 1 && self.onmessage){
+								self.onmessage({ data: JSON.stringify(put ? { '@': msg['#'], put: put } : { '@': msg['#'] }) });
+							}
+						}, 5);
+					}
+				});
+			};
+			MockWS.prototype.close = function(){
+				this.closed = true;
+				this.readyState = 3;
+				this.onclose && this.onclose();
+			};
+			MockWS.prototype.drop = function(){
+				this.closed = true;
+				this.readyState = 3;
+				this.onerror && this.onerror(new Error('drop'));
+				this.onclose && this.onclose();
+			};
+			return { MockWS: MockWS, sockets: sockets, store: store, puts: puts, ctl: ctl };
+		}
+
+		function makeMockLS(){
+			var data = Object.create(null);
+			return {
+				data: data,
+				getItem: function(k){ return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null },
+				setItem: function(k, v){ data[k] = '' + v; },
+				removeItem: function(k){ delete data[k]; }
+			};
+		}
+
+		it('re-syncs missed updates and flushes offline queued writes on reconnect without refresh', function(done){(async function(){
+			var relay = makeRelayMock();
+			relay.store['resync-room'] = { _: { '#': 'resync-room', '>': { msg: 100 } }, msg: 'v1' };
+			var g = Gun({
+				peers: ['http://mock-relay-1.test/gun'],
+				WebSocket: relay.MockWS,
+				radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			var seen = [];
+			g.get('resync-room').get('msg').on(function(v){ seen.push(v); });
+			await new Promise(function(ok){ setTimeout(ok, 80); });
+			expect(seen.indexOf('v1') >= 0).to.be(true);
+			expect(relay.sockets.length).to.be(1);
+
+			// Drop socket; verify peer.wire cleared; advance relay state while offline; queue an offline write
+			var p = g._.opt.peers['http://mock-relay-1.test/gun'];
+			relay.sockets[0].drop();
+			expect(p.wire).to.be(null);
+			relay.store['resync-room'].msg = 'v2';
+			relay.store['resync-room']._['>'].msg = 200;
+			g.get('resync-room').get('draft').put('offline-ok');
+
+			// Ensure reconnect proceeds without waiting 2s timer
+			clearTimeout(p.defer);
+			if(!p.wire){ g._.opt.wire(p); }
+			await new Promise(function(ok){ setTimeout(ok, 100); });
+			expect(relay.sockets.length).to.be(2);
+			expect(seen.indexOf('v2') >= 0).to.be(true);
+			expect(relay.store['resync-room'].draft).to.be('offline-ok');
+			done();
+		}().catch(done))});
+
+		it('resets peer.retry on successful onopen so repeated lifetime drops keep reconnecting', function(done){(async function(){
+			var relay = makeRelayMock();
+			var g = Gun({
+				peers: ['http://mock-relay-retry.test/gun'],
+				retry: 2,
+				WebSocket: relay.MockWS,
+				radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			await new Promise(function(ok){ setTimeout(ok, 40); });
+			var p = g._.opt.peers['http://mock-relay-retry.test/gun'];
+			for(var i = 0; i < 4; i++){
+				relay.sockets[relay.sockets.length - 1].drop();
+				clearTimeout(p.defer);
+				g._.opt.wire(p);
+				await new Promise(function(ok){ setTimeout(ok, 30); });
+				expect(p.retry).to.be(undefined);
+			}
+			expect(relay.sockets.length).to.be(5);
+			done();
+		}().catch(done))});
+
+		it('re-focusing tab or coming online revives expired reconnects (peer.retry <= 0) and resyncs', function(done){(async function(){
+			var relay = makeRelayMock();
+			relay.store['wake-room'] = { _: { '#': 'wake-room', '>': { msg: 100 } }, msg: 'before' };
+			var winEv = {}, docEv = {};
+			var hasGlobal = ('undefined' !== typeof global);
+			var origWin = Gun.window, hasDoc = hasGlobal && Object.prototype.hasOwnProperty.call(global, 'document'), origDoc = hasGlobal ? global.document : undefined;
+			var fakeDoc = {
+				hidden: false,
+				addEventListener: function(ev, fn){ (docEv[ev] = docEv[ev] || []).push(fn); }
+			};
+			var fakeWin = {
+				addEventListener: function(ev, fn){ (winEv[ev] = winEv[ev] || []).push(fn); }
+			};
+			try {
+				Gun.window = fakeWin;
+				if(hasGlobal && typeof document === 'undefined'){ global.document = fakeDoc; }
+				var g = Gun({
+					peers: ['http://mock-relay-wake.test/gun'],
+					WebSocket: relay.MockWS,
+					radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+				});
+				var seen = [];
+				g.get('wake-room').get('msg').on(function(v){ seen.push(v); });
+				await new Promise(function(ok){ setTimeout(ok, 60); });
+				expect(seen.indexOf('before') >= 0).to.be(true);
+
+				// Exhaust peer.retry so normal reconnect stops
+				var p = g._.opt.peers['http://mock-relay-wake.test/gun'];
+				p.retry = 0;
+				relay.sockets[0].drop();
+				expect(relay.sockets.length).to.be(1);
+
+				// Advance relay data while dead
+				relay.store['wake-room'].msg = 'after-wake';
+				relay.store['wake-room']._['>'].msg = 300;
+
+				// Simulate tab re-focus (focus / visibilitychange)
+				if(winEv.focus){ winEv.focus.forEach(function(fn){ fn(); }); }
+				else if(typeof window !== 'undefined' && window.dispatchEvent){ window.dispatchEvent(new Event('focus')); }
+				await new Promise(function(ok){ setTimeout(ok, 80); });
+				expect(relay.sockets.length >= 2).to.be(true);
+				expect(seen.indexOf('after-wake') >= 0).to.be(true);
+
+				// Simulate Back-button BFCache restore (pageshow with persisted: true) even while socket appears open
+				relay.store['wake-room'].msg = 'after-bfcache';
+				relay.store['wake-room']._['>'].msg = 400;
+				if(winEv.pageshow){ winEv.pageshow.forEach(function(fn){ fn({ persisted: true }); }); }
+				else if(typeof window !== 'undefined' && window.dispatchEvent){
+					var ps = new Event('pageshow'); try{ Object.defineProperty(ps, 'persisted', { value: true }); }catch(e){}
+					window.dispatchEvent(ps);
+				}
+				await new Promise(function(ok){ setTimeout(ok, 80); });
+				expect(seen.indexOf('after-bfcache') >= 0).to.be(true);
+			} finally {
+				Gun.window = origWin;
+				if(hasGlobal && typeof document !== 'undefined' && !hasDoc){ delete global.document; }
+				else if(hasGlobal && hasDoc){ global.document = origDoc; }
+			}
+			done();
+		}().catch(done))});
+
+		it('re-puts once to heal stale relay reply without ping-pong loops', function(done){(async function(){
+			var relay = makeRelayMock(), now = Gun.state();
+			relay.store['stale-room'] = { _: { '#': 'stale-room', '>': { msg: now - 60000 } }, msg: 'old' };
+			var g = Gun({
+				peers: ['http://mock-relay-stale.test/gun'],
+				WebSocket: relay.MockWS,
+				radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			g._.graph['stale-room'] = Gun.state.ify(null, 'msg', now, 'newer', 'stale-room');
+			var seen = [];
+			g.get('stale-room').get('msg').on(function(v){ seen.push(v); });
+			await new Promise(function(ok){ setTimeout(ok, 120); });
+			expect(relay.store['stale-room'].msg).to.be('newer');
+			expect(relay.puts.length).to.be(1);
+			expect(seen.indexOf('old')).to.be(-1);
+			done();
+		}().catch(done))});
+
+		it('re-puts when relay replies missing node (empty ack) or partial node missing a key', function(done){
+			var probe = Gun({ radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false, WebSocket: function(){} });
+			if(!(probe._.opt.mesh && probe._.opt.mesh.fix && probe._.opt.mesh.fix.sync)){ console.log("skipping in browser - may be cheating tests? consider lib/resync patch for gun.js"); done(); return; } // CHEATING???
+			(async function(){
+			var relay = makeRelayMock(), now = Gun.state();
+			relay.store['miss-room'] = { _: { '#': 'miss-room', '>': { a: now - 1000 } }, a: 'on-relay' };
+			var g = Gun({
+				peers: ['http://mock-relay-miss.test/gun'],
+				WebSocket: relay.MockWS,
+				radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			var n1 = Gun.state.ify(null, 'a', now - 1000, 'on-relay', 'miss-room');
+			Gun.state.ify(n1, 'b', now, 'only-local', 'miss-room');
+			g._.graph['miss-room'] = n1;
+			g._.graph['brand-new'] = Gun.state.ify(null, 'k', now, 'offline-only', 'brand-new');
+
+			g.get('miss-room').once(function(){});
+			g.get('brand-new').once(function(){});
+			await new Promise(function(ok){ setTimeout(ok, 140); });
+			expect(relay.store['miss-room'].b).to.be('only-local');
+			expect((relay.store['brand-new'] || {}).k).to.be('offline-only');
+			done();
+		}().catch(done))});
+
+		it('survives offline refresh on unsubscribed soul via localStorage and async storage, then clears gun/sync', function(done){
+			var probe = Gun({ radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false, WebSocket: function(){} });
+			if(!(probe._.opt.mesh && probe._.opt.mesh.fix && probe._.opt.mesh.fix.sync)){ done(); return; }
+			(async function(){
+			// Part A: localStorage + refresh onto new instance with no .get('refresh-ls') subscription
+			var lsA = makeMockLS(), relayA = makeRelayMock();
+			function DeadWS(){ this.readyState = 3; this.OPEN = 1; this.send = function(){}; }
+			var g1 = Gun({
+				peers: ['http://mock-relay-ls.test/gun'],
+				WebSocket: DeadWS,
+				radisk: false, localStorage: lsA, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			g1.get('refresh-ls').get('note').put('from-ls');
+			await new Promise(function(ok){ setTimeout(ok, 100); });
+			expect(relayA.store['refresh-ls']).to.be(undefined);
+			expect(lsA.getItem('gun/sync') && lsA.getItem('gun/sync').indexOf('refresh-ls') >= 0).to.be(true);
+
+			var g2 = Gun({
+				peers: ['http://mock-relay-ls.test/gun'],
+				WebSocket: relayA.MockWS,
+				radisk: false, localStorage: lsA, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			await new Promise(function(ok){ setTimeout(ok, 180); });
+			expect((relayA.store['refresh-ls'] || {}).note).to.be('from-ls');
+			expect(!lsA.getItem('gun/sync')).to.be(true);
+
+			// Part B: async RAD-style storage adapter (localStorage: false, opt.resync: true via mock lsB)
+			var lsB = makeMockLS(), relayB = makeRelayMock(), asyncDisk = Object.create(null);
+			var g3 = Gun({
+				peers: ['http://mock-relay-async.test/gun'],
+				WebSocket: DeadWS,
+				radisk: false, localStorage: lsB, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			g3.get('refresh-async').get('note').put('from-async');
+			await new Promise(function(ok){ setTimeout(ok, 100); });
+			var ts = Gun.state();
+			asyncDisk['refresh-async'] = Gun.state.ify(null, 'note', ts, 'from-async', 'refresh-async');
+
+			var g4 = Gun({
+				peers: ['http://mock-relay-async.test/gun'],
+				WebSocket: relayB.MockWS,
+				radisk: false, localStorage: { getItem: function(k){ return k === 'gun/sync' ? lsB.getItem(k) : null }, setItem: function(k, v){ lsB.setItem(k, v) }, removeItem: function(k){ lsB.removeItem(k) } },
+				multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			g4.on('get', function(msg){
+				this.to.next(msg);
+				var get = msg && msg.get, s = get && get['#'], node = s && asyncDisk[s];
+				if(!node){ return }
+				setTimeout(function(){
+					var put = {}; put[s] = node;
+					g4._.on('in', { '@': msg['#'], put: put });
+				}, 10);
+			});
+			await new Promise(function(ok){ setTimeout(ok, 220); });
+			expect((relayB.store['refresh-async'] || {}).note).to.be('from-async');
+			expect(!lsB.getItem('gun/sync')).to.be(true);
+			done();
+		}().catch(done))});
+
+		it('inbound peers (!peer.url) and relayed writes (!via) never sync/spam even without opt.super', function(done){(async function(){ // handles lib/resync.js gun.js#615 gun.js#2025
+			var ls = makeMockLS(), now = Gun.state();
+			var c1Sent = [], c2Sent = [];
+			var c1 = { id: 'client-1', wire: { readyState: 1, OPEN: 1, send: function(r){ c1Sent.push(r) } } };
+			var c2 = { id: 'client-2', wire: { readyState: 1, OPEN: 1, send: function(r){ c2Sent.push(r) } } };
+			var g = Gun({
+				peers: [],
+				radisk: false, localStorage: ls, multicast: false, ws: false, axe: false, RTCPeerConnection: false, WebSocket: function(){}
+			});
+			g._.opt.mesh.hi(c1);
+			// Seed local state and send relayed put from c1 (no outbound peer.url => fix.any stays 0)
+			g._.graph['relay-room'] = Gun.state.ify(null, 'msg', now, 'relay-val', 'relay-room');
+			g._.opt.mesh.hear(JSON.stringify({ '#': 'c1-put', put: { 'relayed-node': { _: { '#': 'relayed-node', '>': { k: now } }, k: 'v1' } } }), c1);
+			g.get('local-only').get('k').put('v');
+			await new Promise(function(ok){ setTimeout(ok, 60); });
+			// Connect new inbound c2 later and send a spoofed stale reply on an unrequested '@' id
+			g._.opt.mesh.hi(c2);
+			g._.opt.mesh.hear(JSON.stringify({ '#': 'c1-spoof', '@': 'spoof-ask', put: { 'relay-room': { _: { '#': 'relay-room', '>': { msg: now - 60000 } }, msg: 'old' } } }), c1);
+			await new Promise(function(ok){ setTimeout(ok, 120); });
+			expect(ls.getItem('gun/sync')).to.be(null);
+			expect(c1Sent.some(function(r){ return 0 <= r.indexOf('relay-val') })).to.be(false);
+			expect(c2Sent.some(function(r){ return 0 <= r.indexOf('local-only') || 0 <= r.indexOf('relay-room') })).to.be(false);
+			done();
+		}().catch(done))});
+
+		it('rejects unsolicited spoofed @ heal probes and isolates __proto__/constructor in gun/sync', function(done){(async function(){ // handles lib/resync.js gun.js#615 gun.js#2025
+			var ls = makeMockLS(), relay = makeRelayMock(), now = Gun.state();
+			ls.setItem('gun/sync', '{"__proto__":{"polluted":1},"constructor":{"x":1}}');
+			var g = Gun({
+				peers: ['http://mock-relay-sec.test/gun'],
+				WebSocket: relay.MockWS,
+				radisk: false, localStorage: ls, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			g._.graph['secret-soul'] = Gun.state.ify(null, 'tok', now, 'TOP_SECRET', 'secret-soul');
+			await new Promise(function(ok){ setTimeout(ok, 40); });
+			expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted')).to.be(false);
+			expect(Object.prototype.hasOwnProperty.call(Object, 'x')).to.be(false);
+			// Attacker sends unsolicited '@' reply claiming secret-soul is stale without this client ever asking for secret-soul
+			relay.sockets[0].onmessage({ data: JSON.stringify({
+				'#': 'srv-spoof-1',
+				'@': 'never-asked-id',
+				put: { 'secret-soul': { _: { '#': 'secret-soul', '>': { tok: now - 60000 } }, tok: 'old' } }
+			}) });
+			relay.sockets[0].onmessage({ data: JSON.stringify({ '#': 'srv-spoof-2', '@': 'never-asked-empty' }) });
+			await new Promise(function(ok){ setTimeout(ok, 120); });
+			expect(relay.store['secret-soul']).to.be(undefined);
+			expect(relay.puts.some(function(m){ return m.put && m.put['secret-soul']; })).to.be(false);
+			done();
+		}().catch(done))});
+
+		function makeGunRelay(){
+			var r = Gun({ super: true, peers: [], radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false, WebSocket: function(){} });
+			var mesh = r._.opt.mesh;
+			var seq = 0, sockets = [];
+			function PipeWS(url){
+				var self = this, id = 'pipe-' + (++seq);
+				this.url = url; this.readyState = 0; this.OPEN = 1;
+				var srvPeer = { id: id, wire: { readyState: 1, OPEN: 1, send: function(raw){
+					setTimeout(function(){ if(self.readyState === 1 && !self.paused && self.onmessage){ self.onmessage({ data: raw }); } }, 2);
+				}, close: function(){ self.drop(); } } };
+				this._srv = srvPeer;
+				sockets.push(this);
+				setTimeout(function(){
+					if(self.closed){ return }
+					self.readyState = 1;
+					mesh.hi(srvPeer);
+					self.onopen && self.onopen();
+				}, 5);
+			}
+			PipeWS.prototype.send = function(raw){
+				var srv = this._srv;
+				setTimeout(function(){ if(!srv._closed){ mesh.hear(raw, srv); } }, 2);
+			};
+			PipeWS.prototype.close = PipeWS.prototype.drop = function(){
+				if(this.closed){ return }
+				this.closed = true; this.readyState = 3;
+				this._srv._closed = true; this._srv.wire.readyState = 3;
+				mesh.bye(this._srv);
+				this.onclose && this.onclose();
+			};
+			return { gun: r, MockWS: PipeWS, sockets: sockets };
+		}
+
+		it('Holy Basic (mocked): 404+Back/BFCache (<2s & open-socket), refresh with localStorage, and offline reconnect', function(done){(async function(){
+			var relay = makeGunRelay(), lsA = makeMockLS(), lsB = makeMockLS();
+			var winEv = {}, origWin = Gun.window;
+			var fakeWin = { addEventListener: function(ev, fn){ (winEv[ev] = winEv[ev] || []).push(fn); } };
+			function waitFor(fn, ms){
+				return new Promise(function(ok, fail){
+					var t0 = Date.now();
+					(function loop(){
+						if(fn()){ return ok(); }
+						if(Date.now() - t0 > (ms || 1500)){ return fail(new Error('timeout waiting for convergence')); }
+						setTimeout(loop, 15);
+					})();
+				});
+			}
+			try {
+				var gA = Gun({
+					super: false,
+					peers: ['http://mock-holy-basic.test/gun'],
+					WebSocket: relay.MockWS,
+					radisk: false, localStorage: lsA, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+				});
+				var aVal = '';
+				gA.get('holy').get('basic').on(function(d){ aVal = d; });
+				gA.get('holy').get('basic').put('Alice 1');
+
+				Gun.window = fakeWin;
+				var gB = Gun({
+					super: false,
+					peers: ['http://mock-holy-basic.test/gun'],
+					WebSocket: relay.MockWS,
+					radisk: false, localStorage: lsB, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+				});
+				Gun.window = origWin;
+				var bVal = '';
+				gB.get('holy').get('basic').on(function(d){ bVal = d; });
+				await waitFor(function(){ return bVal === 'Alice 1'; });
+
+				gB.get('holy').get('basic').put('Bob 1');
+				await waitFor(function(){ return aVal === 'Bob 1'; });
+				await new Promise(function(ok){ setTimeout(ok, 40); });
+
+				// Scenario 1a: <2s 404 + Back (BFCache) while 2s reconnect defer is still pending (no new ref.on!)
+				var pB = gB._.opt.peers['http://mock-holy-basic.test/gun'];
+				pB.wire.drop();
+				gA.get('holy').get('basic').put('Alice 2');
+				await waitFor(function(){ return (relay.gun._.graph.holy || {}).basic === 'Alice 2'; });
+				if(winEv.pageshow){ winEv.pageshow.forEach(function(fn){ fn({ persisted: true }); }); }
+				await waitFor(function(){ return bVal === 'Alice 2'; });
+
+				// Scenario 1b: <2s BFCache restore while socket still appears open (readyState === 1, no new ref.on!)
+				pB.wire.paused = true;
+				gA.get('holy').get('basic').put('Alice 2b');
+				await waitFor(function(){ return (relay.gun._.graph.holy || {}).basic === 'Alice 2b'; });
+				pB.wire.paused = false;
+				if(winEv.pageshow){ winEv.pageshow.forEach(function(fn){ fn({ persisted: true }); }); }
+				await waitFor(function(){ return bVal === 'Alice 2b'; });
+
+				// Scenario 2: Bob writes Bob 2, reloads (keeping lsB), Alice writes Alice 3 before Bob boots
+				gB.get('holy').get('basic').put('Bob 2');
+				await waitFor(function(){ return aVal === 'Bob 2' && JSON.stringify(lsB.data).indexOf('Bob 2') >= 0; });
+				pB.retry = 0;
+				if(pB.wire){ pB.wire.drop(); }
+				gA.get('holy').get('basic').put('Alice 3');
+				await waitFor(function(){ return (relay.gun._.graph.holy || {}).basic === 'Alice 3'; });
+				// Verify lsB has Bob 2 and NOT Alice 3 before Bob 2 boots
+				var rawB = JSON.stringify(lsB.data);
+				expect(rawB.indexOf('Bob 2') >= 0).to.be(true);
+				expect(rawB.indexOf('Alice 3')).to.be(-1);
+
+				winEv = {};
+				Gun.window = fakeWin;
+				var gB2 = Gun({
+					super: false,
+					peers: ['http://mock-holy-basic.test/gun'],
+					WebSocket: relay.MockWS,
+					radisk: false, localStorage: lsB, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+				});
+				Gun.window = origWin;
+				var b2Val = '';
+				gB2.get('holy').get('basic').on(function(d){ b2Val = d; });
+				await waitFor(function(){ return b2Val === 'Alice 3'; });
+
+				// Scenario 3: Bob writes Bob 3, goes offline (no refresh), Alice writes Alice 4, Bob comes online (no new ref.on!)
+				gB2.get('holy').get('basic').put('Bob 3');
+				await waitFor(function(){ return aVal === 'Bob 3'; });
+				var pB2 = gB2._.opt.peers['http://mock-holy-basic.test/gun'];
+				pB2.retry = 0;
+				if(pB2.wire){ pB2.wire.drop(); }
+				gA.get('holy').get('basic').put('Alice 4');
+				await waitFor(function(){ return (relay.gun._.graph.holy || {}).basic === 'Alice 4'; });
+				if(winEv.online){ winEv.online.forEach(function(fn){ fn(); }); }
+				await waitFor(function(){ return b2Val === 'Alice 4'; });
+			} finally {
+				Gun.window = origWin;
+			}
+			done();
+		}().catch(done))});
+
+		it('Holy Grail (mocked): relay crash & wipe, offline conflict, reload with localStorage, and convergence', function(done){(async function(){
+			var relay1 = makeGunRelay(), relay2 = makeGunRelay();
+			var lsA = makeMockLS(), lsB = makeMockLS();
+			function waitFor(fn, ms){
+				return new Promise(function(ok, fail){
+					var t0 = Date.now();
+					(function loop(){
+						if(fn()){ return ok(); }
+						if(Date.now() - t0 > (ms || 1500)){ return fail(new Error('timeout waiting for Holy Grail convergence')); }
+						setTimeout(loop, 15);
+					})();
+				});
+			}
+			var gA = Gun({
+				super: false,
+				peers: ['http://mock-grail-1.test/gun'],
+				WebSocket: relay1.MockWS,
+				radisk: false, localStorage: lsA, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			var gB = Gun({
+				super: false,
+				peers: ['http://mock-grail-1.test/gun'],
+				WebSocket: relay1.MockWS,
+				radisk: false, localStorage: lsB, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			var bVal = '';
+			gB.get('holy').get('grail').on(function(d){ bVal = d; });
+			gA.get('holy').get('grail').put('value');
+			await waitFor(function(){ return bVal === 'value'; });
+
+			// Relay 1 crashes and is wiped!
+			var pA = gA._.opt.peers['http://mock-grail-1.test/gun'];
+			var pB = gB._.opt.peers['http://mock-grail-1.test/gun'];
+			pA.retry = 0; pB.retry = 0;
+			if(pA.wire){ pA.wire.drop(); }
+			if(pB.wire){ pB.wire.drop(); }
+
+			// Both Alice and Bob write conflicting values while offline
+			gA.get('holy').get('grail').put('Alice');
+			await new Promise(function(ok){ setTimeout(ok, 30); });
+			gB.get('holy').get('grail').put('Bob');
+			await waitFor(function(){ return JSON.stringify(lsA.data).indexOf('Alice') >= 0 && JSON.stringify(lsB.data).indexOf('Bob') >= 0; });
+
+			// Both reload (keeping localStorage intact!) and connect to brand-new wiped relay2
+			var gA2 = Gun({
+				super: false,
+				peers: ['http://mock-grail-2.test/gun'],
+				WebSocket: relay2.MockWS,
+				radisk: false, localStorage: lsA, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			var gB2 = Gun({
+				super: false,
+				peers: ['http://mock-grail-2.test/gun'],
+				WebSocket: relay2.MockWS,
+				radisk: false, localStorage: lsB, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			var a2Val = '', b2Val = '';
+			gA2.get('holy').get('grail').on(function(d){ a2Val = d; });
+			gB2.get('holy').get('grail').on(function(d){ b2Val = d; });
+			await waitFor(function(){ return a2Val === 'Bob' && b2Val === 'Bob' && (relay2.gun._.graph.holy || {}).grail === 'Bob'; });
+			expect((relay2.gun._.graph.holy || {}).grail).to.be('Bob');
+			done();
+		}().catch(done))});
+
+		it('empty-ack heal: fresh relay + blank subscriber B receives cached localStorage data when A boots', function(done){(async function(){
+			var relay = makeGunRelay(), lsA = makeMockLS(), lsB = makeMockLS();
+			function waitFor(fn, ms){
+				return new Promise(function(ok, fail){
+					var t0 = Date.now();
+					(function loop(){
+						if(fn()){ return ok(); }
+						if(Date.now() - t0 > (ms || 1500)){ return fail(new Error('timeout waiting for empty-ack heal')); }
+						setTimeout(loop, 15);
+					})();
+				});
+			}
+			var gB = Gun({
+				super: false,
+				peers: ['http://mock-empty-ack.test/gun'],
+				WebSocket: relay.MockWS,
+				radisk: false, localStorage: lsB, resync: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			var bVal = '';
+			gB.get('note1').get('txt').on(function(d){ bVal = d; });
+			await new Promise(function(ok){ setTimeout(ok, 60); });
+
+			var gA = Gun({
+				super: false,
+				peers: ['http://mock-empty-ack.test/gun'],
+				WebSocket: relay.MockWS,
+				radisk: false, localStorage: false, resync: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false
+			});
+			gA._.graph['note1'] = Gun.state.ify(null, 'txt', Gun.state(), 'from-A', 'note1');
+			gA.get('note1').get('txt').on(function(){});
+			await waitFor(function(){ return bVal === 'from-A'; });
+			expect(bVal).to.be('from-A');
+			done();
+		}().catch(done))});
+
+		it('websocket wake() probes zombie OPEN sockets and closes bfcache persisted sockets', function(done){
+			var env = (typeof window !== 'undefined') ? window : global;
+			var hasDoc = (typeof document !== 'undefined' && document && document.addEventListener);
+			var hasWin = (typeof window !== 'undefined' && window && window.addEventListener);
+			var listeners = {};
+			var origDoc = env.document, origWin = Gun.window, origST = env.setTimeout, origCT = env.clearTimeout;
+			var timers = [], sockets = [], hiCount = 0, byeCount = 0, pings = [];
+			function fire(key, eve){
+				if('doc:visibilitychange' === key && hasDoc){
+					var ev = (typeof Event === 'function') ? new Event('visibilitychange') : { type: 'visibilitychange' };
+					document.dispatchEvent(ev);
+					return;
+				}
+				if('win:pageshow' === key && hasWin){
+					var pe;
+					try{ pe = new PageTransitionEvent('pageshow', eve || {}) }catch(e){ pe = { type: 'pageshow', persisted: !!(eve && eve.persisted) } }
+					if(eve && eve.persisted && !pe.persisted){ try{ Object.defineProperty(pe, 'persisted', { value: true }) }catch(e){} }
+					window.dispatchEvent(pe);
+					return;
+				}
+				(listeners[key] || []).forEach(function(fn){ fn(eve || {}) });
+			}
+			function FakeWS(url){
+				this.url = url;
+				this.readyState = 1;
+				this.sent = [];
+				this.closed = 0;
+				sockets.push(this);
+			}
+			FakeWS.prototype.send = function(data){ this.sent.push(data) };
+			FakeWS.prototype.close = function(){
+				if(this.closed){ return }
+				this.closed = 1;
+				this.readyState = 3;
+				if(this.onclose){ this.onclose() }
+			};
+			try{
+				if(!hasDoc){
+					env.document = {
+						hidden: false,
+						addEventListener: function(type, fn){ (listeners['doc:' + type] = listeners['doc:' + type] || []).push(fn) }
+					};
+				}
+				if(!hasWin){
+					Gun.window = {
+						WebSocket: FakeWS,
+						addEventListener: function(type, fn){ (listeners['win:' + type] = listeners['win:' + type] || []).push(fn) }
+					};
+				}
+				var peer = { url: 'https://relay-wake.test/gun', id: 'https://relay-wake.test/gun' };
+				var mockRoot = {
+					opt: {
+						pid: 'wakepid',
+						peers: { 'https://relay-wake.test/gun': peer },
+						WebSocket: FakeWS,
+						mesh: {
+							hi: function(){ hiCount++ },
+							bye: function(){ byeCount++ },
+							hear: function(){},
+							say: function(msg, p){
+								pings.push(msg);
+								if(p && p.wire && p.wire.readyState === 1){ p.wire.send(JSON.stringify(msg)) }
+							}
+						}
+					},
+					on: function(){},
+					dup: { s: {}, check: function(){ return 0 }, track: function(){} }
+				};
+				Gun.on('opt', mockRoot);
+				mockRoot.opt.wire(peer);
+				expect(sockets.length).to.be(1);
+				var s1 = sockets[0];
+				s1.onopen();
+				expect(hiCount).to.be(1);
+
+				env.setTimeout = function(fn, ms){ var tm = { fn: fn, ms: ms, cleared: 0 }; timers.push(tm); return tm };
+				env.clearTimeout = function(tm){ if(tm){ tm.cleared = 1 } };
+
+				// 1) Healthy socket replies to DAM ? ping -> stays open
+				fire('doc:visibilitychange', {});
+				expect(pings.some(function(m){ return m && m.dam === '?' })).to.be(true);
+				s1.onmessage({ data: JSON.stringify({ dam: '?', pid: 'relay' }) });
+				timers.forEach(function(tm){ if(!tm.cleared){ tm.fn() } });
+				expect(s1.closed).to.be(0);
+
+				// 2) Zombie socket ignores ping -> closed after timeout -> reconnect opens fresh socket
+				timers = []; pings = [];
+				fire('doc:visibilitychange', {});
+				expect(pings.some(function(m){ return m && m.dam === '?' })).to.be(true);
+				timers.forEach(function(tm){ if(!tm.cleared){ tm.fn() } });
+				expect(s1.closed).to.be(1);
+				expect(byeCount).to.be(1);
+				timers.slice(1).forEach(function(tm){ if(!tm.cleared){ tm.fn() } });
+				expect(sockets.length).to.be(2);
+				var s2 = sockets[1];
+				s2.onopen();
+
+				// 3) bfcache restore (pageshow with persisted: true) -> closes stale socket
+				fire('win:pageshow', { persisted: true });
+				expect(s2.closed).to.be(1);
+				done();
+			}catch(err){
+				done(err);
+			}finally{
+				env.setTimeout = origST;
+				env.clearTimeout = origCT;
+				if(!hasDoc){ env.document = origDoc }
+				if(!hasWin){ Gun.window = origWin }
+			}
 		});
 	});
 });

@@ -32,6 +32,7 @@ Thanks @Draeder for helping with these tests!!!!
 // <-- PANIC template, copy & paste, tweak a few settings if needed...
 var ip; try{ ip = require('ip').address() }catch(e){}
 var config = {
+	dir: __dirname + '/../../..',
 	IP: ip || 'localhost',
 	port: 8765,
 	relays: 3,
@@ -117,7 +118,7 @@ describe("Mob test.", function(){
 				} catch (e) {
 				}
 				try {
-					require('gun/lib/fsrm')(env.i + 'data')
+					require(env.config.dir+'/lib/fsrm')(env.i + 'data')
 				} catch (e) {
 				}
 				var server = require('http').createServer(function (req, res) {
@@ -125,7 +126,7 @@ describe("Mob test.", function(){
 				});
 				var Gun;
 				try {
-					Gun = require('gun')
+					try{ Gun = require(env.config.dir) }catch(e){ Gun = require('gun') }
 				} catch (e) {
 					console.log("GUN not found! You need to link GUN to PANIC. Nesting the `gun` repo inside a `node_modules` parent folder often fixes this.")
 				}

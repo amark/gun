@@ -5,8 +5,10 @@
  *  - If the Superpeer crash, after restart, must recreate all subscriptions and update the peers.
  *  - If some peer crash or go offline, must receive the changes via RTC.
  */
+var ip; try{ ip = require('ip').address() }catch(e){}
 var config = {
-	IP: require('ip').address(),
+	dir: __dirname + '/../../..',
+	IP: ip || 'localhost',
 	port: 8765,
 	servers: 2,
 	browsers: 3,
@@ -62,8 +64,8 @@ describe("The Holy Grail AXE Test!", function(){
 			var server = require('http').createServer(function(req, res){
 				res.end("I am "+ env.i +"!");
 			});
-			var Gun = require('gun');
-			require('gun/axe');
+			var Gun; try{ Gun = require(env.config.dir) }catch(e){ Gun = require('gun') }
+			require(env.config.dir+'/axe');
 			var gun = Gun({
 				file: env.i+'dataaxe',
 				web: server
@@ -267,17 +269,25 @@ describe("The Holy Grail AXE Test!", function(){
 	it("Alice change the data (superpeer crashed yet).", function(){
 		return alice.run(function(test){
 			var env = test.props;
-			if(window.WebSocket){
-				var err;
-				try{ new WebSocket('http://'+ env.config.IP + ':' + (env.config.port + 2) + '/gun') }catch(e){ err = e }
-				if(!err){
-					test.fail("Server did not crash.");
-				}
+			var done = test.async();
+			var ws;
+			if(!window.WebSocket){ return put() }
+			try{
+				ws = new WebSocket('ws://'+ env.config.IP + ':' + (env.config.port + 1) + '/gun');
+				ws.onopen = function(){
+					test.fail("Relay did not crash.");
+				};
+				ws.onerror = ws.onclose = function(){
+					if(!ws){ return } ws = 0;
+					setTimeout(put, 99);
+				};
+			}catch(e){ setTimeout(put, 99) }
+			function put(){
+				if(ws){ test.fail("No relay crash."); return }
+				ref.put("Superpeer? Where are you?", function() {
+					setTimeout(done, 1000);
+				});
 			}
-			test.async()
-			ref.put("Superpeer? Where are you?", function() {
-				setTimeout(test.done, 1000);
-			});
 		}, {config: config});
 	});
 
@@ -300,17 +310,25 @@ describe("The Holy Grail AXE Test!", function(){
 	it("Bob change the data again (superpeer crashed yet).", function(){
 		return alice.run(function(test){
 			var env = test.props;
-			if(window.WebSocket){
-				var err;
-				try{ new WebSocket('http://'+ env.config.IP + ':' + (env.config.port + 2) + '/gun') }catch(e){ err = e }
-				if(!err){
-					test.fail("Server did not crash.");
-				}
+			var done = test.async();
+			var ws;
+			if(!window.WebSocket){ return put() }
+			try{
+				ws = new WebSocket('ws://'+ env.config.IP + ':' + (env.config.port + 1) + '/gun');
+				ws.onopen = function(){
+					test.fail("Relay did not crash.");
+				};
+				ws.onerror = ws.onclose = function(){
+					if(!ws){ return } ws = 0;
+					setTimeout(put, 99);
+				};
+			}catch(e){ setTimeout(put, 99) }
+			function put(){
+				if(ws){ test.fail("No relay crash."); return }
+				ref.put("Alice, can you hear me?", function() {
+					setTimeout(done, 1000);
+				});
 			}
-			test.async()
-			ref.put("Alice, can you hear me?", function() {
-				setTimeout(test.done, 1000);
-			});
 		}, {config: config});
 	});
 
@@ -340,8 +358,8 @@ describe("The Holy Grail AXE Test!", function(){
 			var server = require('http').createServer(function(req, res){
 				res.end("I am "+ env.i +"!");
 			});
-			var Gun = require('gun');
-			require('gun/axe');
+			var Gun; try{ Gun = require(env.config.dir) }catch(e){ Gun = require('gun') }
+			require(env.config.dir+'/axe');
 			var gun = Gun({
 				file: env.i+'dataaxe',
 				web: server

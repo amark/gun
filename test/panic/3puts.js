@@ -7,6 +7,7 @@ Make sure that our writes are all saved by the other browser.
 // <-- PANIC template, copy & paste, tweak a few settings if needed...
 var ip; try{ ip = require('ip').address() }catch(e){}
 var config = {
+	dir: __dirname + '/../..',
 	IP: ip || 'localhost',
 	port: 8765,
 	relays: 1,
@@ -60,12 +61,12 @@ describe("Put ACK", function(){
 				var env = test.props;
 				test.async();
 				try{ require('fs').unlinkSync(env.i+'data') }catch(e){}
-  				try{ require('gun/lib/fsrm')(env.i+'data') }catch(e){}
+  				try{ require(env.config.dir+'/lib/fsrm')(env.i+'data') }catch(e){}
 				var server = require('http').createServer(function(req, res){
 					res.end("I am "+ env.i +"!");
 				});
 				var port = env.config.port + env.i;
-				var Gun; try{ Gun = require('gun') }catch(e){ console.log("GUN not found! You need to link GUN to PANIC. Nesting the `gun` repo inside a `node_modules` parent folder often fixes this.") }
+				var Gun; try{ Gun = require(env.config.dir) }catch(e){ try{ Gun = require('gun') }catch(e){ console.log("GUN not found! You need to link GUN to PANIC. Nesting the `gun` repo inside a `node_modules` parent folder often fixes this.") } }
 				var peers = [], i = env.config.relays;
 				while(i--){
 					var tmp = (env.config.port + (i + 1));

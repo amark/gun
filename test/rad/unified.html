@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html>
+<head>
+	<meta charset="utf-8"/>
+	<meta name="viewport" content="width=device-width, initial-scale=1"/>
+	<title>GUN Unified RAD Migration &amp; Benchmark Suite</title>
+	<link rel="stylesheet" href="../mocha.css"/>
+	<style>
+		* { box-sizing: border-box; }
+		[hidden] { display: none !important; }
+		body {
+			font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+			margin: 16px auto;
+			padding: 0 12px;
+			max-width: 1080px;
+			color: #222;
+			background: #fff;
+		}
+		#head {
+			padding: 10px 14px;
+			margin-bottom: 10px;
+			font: 13px/1.5 monospace;
+			background: #eef4ff;
+			border: 1px solid #99b8ee;
+			border-radius: 4px;
+			overflow-wrap: anywhere;
+		}
+		#nav {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 6px 12px;
+			align-items: center;
+			margin-bottom: 12px;
+			font: 13px/1.4 monospace;
+		}
+		#view {
+			margin: 16px 0;
+		}
+		#view h2 {
+			margin: 0 0 4px;
+			font-size: 16px;
+			font-weight: 600;
+		}
+		.sub {
+			margin: 0 0 10px;
+			font-size: 12px;
+			color: #555;
+		}
+		.wrap {
+			width: 100%;
+			overflow-x: auto;
+		}
+		.grid {
+			width: 100%;
+			border-collapse: collapse;
+			font-size: 13px;
+			font-variant-numeric: tabular-nums;
+			border: 1px solid #d8dde3;
+		}
+		.grid th,
+		.grid td {
+			padding: 7px 9px;
+			border-bottom: 1px solid #e5e9ef;
+			text-align: right;
+			white-space: nowrap;
+		}
+		.grid th {
+			background: #f6f8fa;
+			font-weight: 600;
+			color: #333;
+			border-bottom: 1px solid #d8dde3;
+		}
+		.grid th.name,
+		.grid td.name {
+			text-align: left;
+			font-family: monospace;
+			font-weight: 600;
+		}
+		.grid tr:last-child td { border-bottom: 0; }
+		.pass { color: #166534; font-weight: 600; }
+		.skip { color: #666; }
+		.fail { color: #b91c1c; font-weight: 600; }
+		#raw {
+			margin: 12px 0 20px;
+			font: 12px monospace;
+		}
+		#raw summary {
+			cursor: pointer;
+			color: #555;
+			margin-bottom: 6px;
+		}
+		#log {
+			padding: 10px 12px;
+			margin: 0;
+			background: #11161d;
+			color: #d7e3f4;
+			font: 12px/1.45 monospace;
+			border-radius: 4px;
+			overflow-x: auto;
+			white-space: pre;
+		}
+		#stats,
+		#mocha-stats {
+			position: static !important;
+			margin: 6px 0 12px !important;
+			padding: 0 !important;
+			text-align: left !important;
+		}
+		@media (max-width: 760px) {
+			body { margin: 10px auto; padding: 0 10px; }
+			#head { padding: 8px 10px; font-size: 12px; }
+			#nav { font-size: 12px; }
+			#mocha { margin: 8px 0 16px !important; }
+			#mocha .suite { margin-left: 8px !important; }
+			#mocha .test { margin-left: 8px !important; }
+			.grid,
+			.grid thead,
+			.grid tbody,
+			.grid tr,
+			.grid td {
+				display: block;
+				width: 100%;
+			}
+			.grid {
+				border: 0;
+			}
+			.grid thead { display: none; }
+			.grid tbody tr {
+				border: 1px solid #d8dde3;
+				border-radius: 4px;
+				margin-bottom: 10px;
+				background: #fff;
+			}
+			.grid td {
+				display: flex;
+				justify-content: space-between;
+				align-items: baseline;
+				gap: 12px;
+				padding: 6px 10px;
+				border-bottom: 1px solid #eef1f4;
+				white-space: normal;
+				text-align: right;
+			}
+			.grid td.name {
+				display: block;
+				background: #f6f8fa;
+				border-bottom: 1px solid #d8dde3;
+				padding: 8px 10px;
+				font-size: 13px;
+			}
+			.grid td:not(.name)::before {
+				content: attr(abbr);
+				font-weight: 600;
+				color: #555;
+				text-align: left;
+			}
+		}
+	</style>
+</head>
+<body>
+	<div id="head">Loading unified capabilities...</div>
+	<div id="nav">
+		<span>Run:</span>
+		<a href="?suite=all">All (Migrate + Bench)</a>
+		<a href="?suite=migrate">Migrate &amp; Recovery Only</a>
+		<a href="?suite=bench">Benchmarks &amp; Edge Cases Only</a>
+		<a href="?suite=bench&amp;scale=2">Bench (scale=2)</a>
+	</div>
+	<section id="view" hidden></section>
+	<details id="raw" hidden>
+		<summary>Raw text &amp; JSON</summary>
+		<pre id="log"></pre>
+	</details>
+	<div id="mocha"></div>
+
+	<script src="../mocha.js"></script>
+	<script>
+		(function(){
+			var qs = location.search || '';
+			var sm = /[?&]suite=(migrate|bench|all)/.exec(qs);
+			var cm = /[?&]scale=(\d+)/.exec(qs);
+			var uni = window.uni = {
+				mode: sm ? sm[1] : 'all',
+				size: cm ? cm[1] : '1'
+			};
+			var idb = !!(window.indexedDB && location.protocol !== 'file:');
+			var opfs = !!(navigator.storage && typeof navigator.storage.getDirectory === 'function' && location.protocol !== 'file:');
+			var cry = !!(window.crypto && window.crypto.subtle && location.protocol !== 'file:');
+			var b = document.getElementById('head');
+			b.textContent = 'Protocol=' + location.protocol +
+				' | IndexedDB=' + (idb ? 'REAL' : 'MOCK') +
+				' | OPFS=' + (opfs ? 'REAL' : 'MOCK') +
+				' | WebCrypto=' + (cry ? 'YES' : 'NO') +
+				' | Suite=' + uni.mode +
+				' | Scale=' + uni.size +
+				' | Running...';
+
+			uni.draw = function(rows, scale){
+				var wrap = document.getElementById('view');
+				var rawBox = document.getElementById('raw');
+				if(!wrap || !rows || !rows.length){ return; }
+				while(wrap.firstChild){ wrap.removeChild(wrap.firstChild); }
+
+				var h = document.createElement('h2');
+				h.textContent = 'Unified RAD Benchmark (scale=' + (scale || uni.size || 1) + ')';
+				wrap.appendChild(h);
+
+				var sub = document.createElement('p');
+				sub.className = 'sub';
+				sub.textContent = rows[0].puts + ' concurrent puts per backend \u00b7 ' + rows.length + ' backends';
+				wrap.appendChild(sub);
+
+				var cols = [
+					{ key: 'backend', label: 'Backend', cls: 'name' },
+					{ key: 'puts', label: 'Puts' },
+					{ key: 'writeMs', label: 'Write (ms)' },
+					{ key: 'putsPerSec', label: 'Puts/s' },
+					{ key: 'propsPerSec', label: 'Props/s' },
+					{ key: 'files', label: 'Files' },
+					{ key: 'lat', label: 'p50 / p95 / p99 (ms)' },
+					{ key: 'readsPerSec', label: 'Reads/s' },
+					{ key: 'warmSpeedup', label: 'Warm Cache' },
+					{ key: 'audit', label: 'Audit' }
+				];
+
+				var tbl = document.createElement('table');
+				tbl.className = 'grid';
+				var thead = document.createElement('thead');
+				var htr = document.createElement('tr');
+				for(var ci = 0; ci < cols.length; ci++){
+					var th = document.createElement('th');
+					if(cols[ci].cls){ th.className = cols[ci].cls; }
+					th.textContent = cols[ci].label;
+					htr.appendChild(th);
+				}
+				thead.appendChild(htr);
+				tbl.appendChild(thead);
+
+				var tbody = document.createElement('tbody');
+				for(var ri = 0; ri < rows.length; ri++){
+					var r = rows[ri];
+					var tr = document.createElement('tr');
+					for(var cj = 0; cj < cols.length; cj++){
+						var col = cols[cj];
+						var td = document.createElement('td');
+						if(col.cls){ td.className = col.cls; }
+						td.setAttribute('abbr', col.label);
+						var val;
+						if('lat' === col.key){
+							val = r.p50 + ' / ' + r.p95 + ' / ' + r.p99;
+						} else if('warmSpeedup' === col.key){
+							val = r.warmSpeedup || '-';
+						} else {
+							val = r[col.key];
+						}
+						if('audit' === col.key){
+							if('PASS' === val){ td.className = 'pass'; }
+							else if(val && 0 === String(val).indexOf('skipped')){ td.className = 'skip'; }
+							else { td.className = 'fail'; }
+						}
+						td.textContent = '' + val;
+						tr.appendChild(td);
+					}
+					tbody.appendChild(tr);
+				}
+				tbl.appendChild(tbody);
+				var box = document.createElement('div');
+				box.className = 'wrap';
+				box.appendChild(tbl);
+				wrap.appendChild(box);
+				wrap.hidden = false;
+				if(rawBox){ rawBox.hidden = false; }
+			};
+
+			mocha.setup({ ui: 'bdd', globals: ['uni', 'GUN_UNIFIED_SNAPSHOTS', 'Rmem', 'RindexedDB', 'Ropfs', 'RadMix', 'RS3'] });
+		}());
+	</script>
+	<script src="../expect.js"></script>
+	<script src="../../lib/yson.js"></script>
+	<script src="../../gun.js"></script>
+	<script src="../../sea.js"></script>
+
+	<script src="../../lib/radix.js"></script>
+	<script src="../../lib/radisk.js"></script>
+	<script src="../../lib/store.js"></script>
+	<script src="../../lib/rmem.js"></script>
+	<script src="../../lib/rindexed.js"></script>
+	<script src="../../lib/rfsmix.js"></script>
+	<script src="../../lib/rs3.js"></script>
+	<script src="../../lib/ropfs.js"></script>
+	<script src="../../lib/radmigtmp.js"></script>
+
+	<script src="./mock.js"></script>
+	<script src="./unified-snapshots.js"></script>
+	<script>
+		(function(){
+			var s = (window.uni && window.uni.mode) || 'all';
+			if('all' === s || 'migrate' === s){
+				document.write('<script src="./unified-migrate.js"><\/script>');
+			}
+			if('all' === s || 'bench' === s){
+				document.write('<script src="./unified-bench.js"><\/script>');
+			}
+		}());
+	</script>
+	<script>
+		(function(){
+			var start = +new Date;
+			var runner = mocha.run(function(failures){
+				var stats = runner && runner.stats ? runner.stats : { passes: 0, failures: failures };
+				var elapsed = ((+new Date - start) / 1000).toFixed(2);
+				window.uni.done = {
+					passes: stats.passes || 0,
+					failures: failures || 0,
+					elapsedSec: +elapsed,
+					suite: window.uni.mode,
+					scale: window.uni.size,
+					realIDB: !!(window.indexedDB && location.protocol !== 'file:'),
+					realOPFS: !!(navigator.storage && typeof navigator.storage.getDirectory === 'function' && location.protocol !== 'file:')
+				};
+				var b = document.getElementById('head');
+				if(b){
+					b.textContent = (failures ? 'FAILED' : 'PASSED') + ' (' + (stats.passes || 0) + ' passing, ' + failures + ' failing in ' + elapsed + 's) — ' + b.textContent.replace(' | Running...', '');
+					b.style.background = failures ? '#ffe8e8' : '#e3f7e8';
+					b.style.borderColor = failures ? '#d66' : '#5b5';
+				}
+			});
+			runner.on('fail', function(test, err){
+				console.error('MOCHA FAIL:', test && test.fullTitle ? test.fullTitle() : test, err);
+			});
+		}());
+	</script>
+</body>
+</html>

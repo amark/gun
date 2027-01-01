@@ -16,13 +16,7 @@ var config = {
 }
 
 var fs = require('fs');
-var server = require('https').createServer({
-	key: fs.readFileSync(__dirname+'/../https/server.key'),
-	cert: fs.readFileSync(__dirname+'/../https/server.crt'),
-	ca: fs.readFileSync(__dirname+'/../https/ca.crt'),
-	requestCert: true,
-	rejectUnauthorized: false
-});
+var server = require('http').createServer();
 
 var panic = require('panic-server');
 panic.server(server).on('request', function(req, res){
@@ -39,7 +33,7 @@ manager.start({
 				port: config.port + (i + 1)
 			}
     }),
-    panic: 'https://' + config.IP + ':' + config.port
+    panic: 'http://' + config.IP + ':' + config.port
 });
 
 // Now lets divide our clients into "servers" and "browsers".
@@ -72,7 +66,7 @@ describe("Stress test GUN with SEA users causing PANIC!", function(){
 				//setInterval(function(){ var u, t; u = process.memoryUsage().heapUsed; t = require('os').totalmem(); console.log((u/t).toFixed(2)) }, 1000)
 				// Clean up from previous test.
 				try{ require('fs').unlinkSync(env.i+'data') }catch(e){ console.log("!!! WARNING !!!! MUST MANUALLY REMOVE OLD DATA!!!!, e") }
-				var purl = 'https://'+env.config.IP+':'+env.config.port;
+				var purl = 'http://'+env.config.IP+':'+env.config.port;
 				require('gun/test/https/test')(env.config.port + env.i, env.i+'data', function(){
 					// This server peer is now done with the test!
 					// It has successfully launched.
@@ -94,7 +88,7 @@ describe("Stress test GUN with SEA users causing PANIC!", function(){
 	});
 
 	it(config.browsers +" browser(s) have joined!", function(){
-		console.log("PLEASE OPEN https://"+ config.IP +":"+ (config.port) +" IN "+ config.browsers +" BROWSER(S)!");
+		console.log("PLEASE OPEN http://"+ config.IP +":"+ (config.port) +" IN "+ config.browsers +" BROWSER(S)!");
 		return browsers.atLeast(config.browsers);
 	});
 
@@ -132,7 +126,7 @@ describe("Stress test GUN with SEA users causing PANIC!", function(){
 				while(i--){
 					// For the total number of servers listed in the configuration
 					// Add their URL into an array.
-					peers.push('https://'+ env.config.IP + ':' + (env.config.port + (i + 1)) + '/gun');
+					peers.push('http://'+ env.config.IP + ':' + (env.config.port + (i + 1)) + '/gun');
 				}
 				var gun = window.gun = Gun(peers);
 				var user = window.user = gun.user();

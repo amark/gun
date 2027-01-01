@@ -1,6 +1,7 @@
 // <-- PANIC template, copy & paste, tweak a few settings if needed...
 var ip; try{ ip = require('ip').address() }catch(e){}
 var config = {
+	dir: __dirname + '/../..',
 	IP: ip || 'localhost',
 	port: 8765,
 	relays: 2,
@@ -69,12 +70,12 @@ describe("The Holy Grail Test!", function(){
 
 			try{ require('fs').unlinkSync(env.i+'data') }catch(e){}
 			try{ require('fs').unlinkSync((env.i+1)+'data') }catch(e){}
-			try{ require('gun/lib/fsrm')(env.i+'data') }catch(e){}
-			try{ require('gun/lib/fsrm')((env.i+1)+'data') }catch(e){}
+			try{ require(env.config.dir+'/lib/fsrm')(env.i+'data') }catch(e){}
+			try{ require(env.config.dir+'/lib/fsrm')((env.i+1)+'data') }catch(e){}
 			var server = require('http').createServer(function(req, res){
 				res.end("I am "+ env.i +"!");
 			});
-			var Gun; try{ Gun = require('gun') }catch(e){ console.log("GUN not found! You need to link GUN to PANIC. Nesting the `gun` repo inside a `node_modules` parent folder often fixes this.") }
+			var Gun; try{ Gun = require(env.config.dir) }catch(e){ try{ Gun = require('gun') }catch(e){ console.log("GUN not found! You need to link GUN to PANIC. Nesting the `gun` repo inside a `node_modules` parent folder often fixes this.") } }
 			var gun = Gun({file: env.i+'data', web: server});
 			server.listen(port, function(){
 				test.done();
@@ -130,7 +131,7 @@ describe("The Holy Grail Test!", function(){
 			console.log(3);
 			var env = test.props;
 			try{ require('fs').unlinkSync(env.i+'data') }catch(e){}
-			try{ require('gun/lib/fsrm')(env.i+'data') }catch(e){}
+			try{ require(env.config.dir+'/lib/fsrm')(env.i+'data') }catch(e){}
 			process.exit(0);
 		}, {i: 1, config: config})
 	});
@@ -143,30 +144,48 @@ describe("The Holy Grail Test!", function(){
 	it("Alice conflicted.", function(){
 		return alice.run(function(test){
 			var env = test.props;
-			if(window.WebSocket){
-				var err;
-				try{ new WebSocket('http://'+ env.config.IP + ':' + (env.config.port + 2) + '/gun') }catch(e){ err = e }
-				if(!err){
+			var done = test.async();
+			var ws;
+			if(!window.WebSocket){ return put() }
+			try{
+				ws = new WebSocket('ws://'+ env.config.IP + ':' + (env.config.port + 1) + '/gun');
+				ws.onopen = function(){
 					test.fail("Relay did not crash.");
-				}
+				};
+				ws.onerror = ws.onclose = function(){
+					ws = 0;
+					setTimeout(put,99);
+				};
+			}catch(e){ setTimeout(put,99) }
+			function put(){
+				if(ws){ test.fail("No relay crash."); return }
+				ref.put("Alice");
+				setTimeout(done, 100);
 			}
-			ref.put("Alice");
-			setTimeout(test.async(), 100);
 		}, {config: config});
 	});
 
 	it("Bob conflicted.", function(){
 		return bob.run(function(test){
 			var env = test.props;
-			if(window.WebSocket){
-				var err;
-				try{ new WebSocket('http://'+ env.config.IP + ':' + (env.config.port + 2) + '/gun') }catch(e){ err = e }
-				if(!err){
+			var done = test.async();
+			var ws;
+			if(!window.WebSocket){ return put() }
+			try{
+				ws = new WebSocket('ws://'+ env.config.IP + ':' + (env.config.port + 1) + '/gun');
+				ws.onopen = function(){
 					test.fail("Relay did not crash.");
-				}
+				};
+				ws.onerror = ws.onclose = function(){
+					ws = 0;
+					setTimeout(put,99);
+				};
+			}catch(e){ setTimeout(put,99) }
+			function put(){
+				if(ws){ test.fail("No relay crash."); return }
+				ref.put("Bob");
+				setTimeout(done, 2000);
 			}
-			ref.put("Bob");
-			setTimeout(test.async(), 2000);
 		}, {config: config});
 	});
 
@@ -218,11 +237,11 @@ describe("The Holy Grail Test!", function(){
 
 
 			try{ require('fs').unlinkSync(env.i+'data') }catch(e){}
-			try{ require('gun/lib/fsrm')(env.i+'data') }catch(e){}
+			try{ require(env.config.dir+'/lib/fsrm')(env.i+'data') }catch(e){}
 			var server = require('http').createServer(function(req, res){
 				res.end("I am "+ env.i +"!");
 			});
-			var Gun = require('gun');
+			var Gun; try{ Gun = require(env.config.dir) }catch(e){ Gun = require('gun') }
 			var gun = Gun({file: env.i+'data', web: server});
 			server.listen(port, function(){
 				test.done();
