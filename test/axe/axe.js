@@ -505,4 +505,42 @@ describe('AXE', function(){
 			fs.rmSync(tmpHome, { recursive: true, force: true });
 		}
 	});
+
+	it('AXE offline retry guard (bug/axe-offline-retry): missing navigator.onLine, offline, and reconnect', function(){
+		if(typeof require !== 'function' || Gun.window){ return }
+		var assert = require('assert'), fs = require('fs'), vm = require('vm');
+		function loadAxe(navigator){
+			var events = {}, mesh = { hiCalls: [], hi: function(peer){ mesh.hiCalls.push(peer); } };
+			function FakeGun(){}
+			FakeGun.window = {
+				GUN: FakeGun,
+				localStorage: { peers: 'https://relay.example/gun' },
+				location: { origin: 'https://app.example', search: '' },
+				navigator: navigator
+			};
+			FakeGun.on = function(name, handler){ events[name] = handler; };
+			FakeGun.log = { once: function(){} };
+			FakeGun.Mesh = function(){ return mesh; };
+			var ctx = { window: FakeGun.window, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console, require: function(){ return FakeGun; }, module: { exports: {} } };
+			vm.runInNewContext(fs.readFileSync(__dirname + '/../../axe.js', 'utf8'), ctx);
+			var root = { opt: { axe: true, peers: {}, localStorage: false }, on: function(name, handler){ this.events[name] = handler; }, events: {} };
+			root.opt.peers['https://relay.example/gun'] = { id: 'https://relay.example/gun', url: 'https://relay.example/gun' };
+			events.opt.call({ to: { next: function(){} } }, root);
+			return { bye: root.events.bye, mesh: mesh };
+		}
+		var a = loadAxe({}), pa = { id: 'peer-a', url: 'https://peer-a.example/gun', retry: 0 };
+		a.bye.call({ to: { next: function(){} } }, pa);
+		assert.strictEqual(pa.retry, 0);
+		assert.strictEqual(a.mesh.hiCalls.length, 1);
+
+		var b = loadAxe({ onLine: false }), pb = { id: 'peer-b', url: 'https://peer-b.example/gun', retry: 0 };
+		b.bye.call({ to: { next: function(){} } }, pb);
+		assert.strictEqual(pb.retry, 1);
+		assert.strictEqual(b.mesh.hiCalls.length, 0);
+
+		var c = loadAxe({ onLine: true }), pc = { id: 'peer-c', url: 'https://peer-c.example/gun', retry: 1 };
+		c.bye.call({ to: { next: function(){} } }, pc);
+		assert.strictEqual(pc.retry, 0);
+		assert.strictEqual(c.mesh.hiCalls.length, 1);
+	});
 });

@@ -25,7 +25,6 @@ var Gun;
     require('../../sea.js');
   }
   if(typeof require === 'function'){
-    require('../../lib/pq.js');
     require('./pq.js');
   }
 }(this));
@@ -2686,6 +2685,42 @@ setTimeout(async function(){
       expect(g._.graph[soul] && g._.graph[soul].hello).to.be.ok();
       done();
     }().catch(done))});
+
+    it('bug-686: put literal "null" string in public and user graph', function(done){
+      var g = Gun({ file: 'radatatest', multicast: false, axe: false });
+      g.get('bug686').get('key').put('null', function(ack){
+        expect(!ack.err).to.be(true);
+        g.get('bug686').get('key').once(function(v){
+          expect(v).to.be('null');
+          var u = g.user(), a = 'bug686usr_' + String.random(6), p = 'password';
+          u.create(a, p, function(cack){
+            expect(!cack.err).to.be(true);
+            u.auth(a, p, function(aack){
+              expect(!aack.err).to.be(true);
+              u.get('test').get('key').put('null', function(pack){
+                expect(!pack.err).to.be(true);
+                u.get('test').get('key').once(function(uv){
+                  expect(uv).to.be('null');
+                  done();
+                });
+              });
+            });
+          });
+        });
+      });
+    });
+
+    it('bug-783: put literal "SEA{}" string round-trips intact', function(done){
+      var g = Gun({ multicast: false, axe: false });
+      var ref = g.get('bug783').get('1'), vput = 'SEA{}';
+      ref.put(vput, function(ack){
+        expect(!ack.err).to.be(true);
+        ref.once(function(v){
+          expect(v).to.be(vput);
+          done();
+        });
+      });
+    });
   });
 
 })

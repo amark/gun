@@ -1422,6 +1422,22 @@ describe('Gun', function(){
 		};
 		var gun = Gun();
 
+		it('bug-322: mutating mapped object does not persist extra property to storage', function(done){
+			var g1 = Gun({ file: 'radatatest' }), values = [];
+			g1.get('bug322/users').set({u:1});
+			g1.get('bug322/users').set({u:2});
+			g1.get('bug322/users').set({u:2});
+			g1.get('bug322/users').map().on(function(user){ user.index = 'someIndex'; });
+			setTimeout(function(){
+				var g2 = Gun({ file: 'radatatest' });
+				g2.get('bug322/users').map().once(function(v){ values.push(v && v.index); });
+				setTimeout(function(){
+					expect(values.indexOf('someIndex')).to.be(-1);
+					done();
+				}, 150);
+			}, 150);
+		});
+
 		var nopasstun = function(done, g){
 			g = (g || gun)._.root;
 			setTimeout(function(){
