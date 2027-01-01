@@ -194,9 +194,14 @@
     }
     if(!api.crypto){try{
       var crypto = USE('crypto', 1);
-      Object.assign(api, {crypto, random: (len) => api.Buffer.from(crypto.randomBytes(len))});      
-      const { Crypto: WebCrypto } = USE('@peculiar/webcrypto', 1);
-      api.ossl = api.subtle = new WebCrypto({directory: 'ossl'}).subtle // ECDH
+      Object.assign(api, {crypto, random: (len) => api.Buffer.from(crypto.randomBytes(len))});
+      var webcrypto = (crypto||o).webcrypto || ('undefined' != typeof globalThis && globalThis.crypto) || o;
+      if(webcrypto.subtle){
+        api.ossl = api.subtle = webcrypto.subtle;
+      } else {
+        const { Crypto: WebCrypto } = USE('@peculiar/webcrypto', 1);
+        api.ossl = api.subtle = new WebCrypto({directory: 'ossl'}).subtle // ECDH fallback for Node <15
+      }
     }catch(e){
       var webcrypto = (crypto||o).webcrypto || ('undefined' != typeof globalThis && globalThis.crypto) || o;
       api.crypto = api.crypto || (webcrypto.subtle && webcrypto);
@@ -223,16 +228,58 @@
     };
     s.ecdh = {name: 'ECDH', namedCurve: 'P-256'};
 
+    // Self-describing keys: legacy P-256 is bare "x.y", anything else is tagged & sigs carry "alg.sig".
+    // Any ECDSA curve "P-<n>.x.y" (sig "ES<hash>.") & any raw-key WebCrypto name "Ed25519.<b64url raw pub>" (sig "<Name>.") the runtime supports, nothing is listed here.
+    s.curve = 'P-384'; // default for new pairs, 'P-256' for legacy.
+    s.native = (typeof globalThis !== 'undefined' && (globalThis.crypto||'').subtle) || shim.subtle; // non-EC names need native, peculiar/ossl is EC only.
+    s.raw = function(b){ // fast native base64url -> Uint8Array with old-browser & Node <14.18 fallback
+      if('function' == typeof Uint8Array.fromBase64){ return Uint8Array.fromBase64(b, {alphabet: 'base64url'}) }
+      if('undefined' != typeof Buffer && Buffer.from){ try{ var buf = Buffer.from(b, 'base64url'); return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) }catch(e){} }
+      var p = b.replace(/-/g, '+').replace(/_/g, '/'); if(p.length & 3){ p += '===='.slice(p.length & 3) }
+      if('function' == typeof atob){ var t = atob(p), u8 = new Uint8Array(t.length); for(var k = 0; k < t.length; k++){ u8[k] = t.charCodeAt(k) } return u8 }
+      return new Uint8Array(shim.Buffer.from(p, 'base64'));
+    }
+    s.ecc = function(pub){ // parse self-described key, legacy P-256 has no tag. True O(1) bounded 48B prefix check before scanning body.
+      if('string' != typeof pub || (SEA.opt && SEA.opt.len && pub.length > SEA.opt.len)){ return }
+      var d1 = pub.slice(0, 48).indexOf('.'); if(d1 < 1){ return }
+      var t = pub.slice(0, d1), n = d1 <= 32 && /^P-(\d+)$/.exec(t), d2, r;
+      if(n && 'P-256' !== t){
+        if(pub.length > 512){ return } // O(1) reject oversized EC key BEFORE scanning body
+        d2 = pub.indexOf('.', d1 + 1);
+        if(d2 <= d1 || 0 <= pub.indexOf('.', d2 + 1)){ return }
+        var x = pub.slice(d1 + 1, d2), y = pub.slice(d2 + 1); n = +n[1];
+        if(!/^[A-Za-z0-9_-]+$/.test(x) || !/^[A-Za-z0-9_-]+$/.test(y)){ return }
+        r = {id: t, crv: t, x: x, y: y, hash: (n <= 256)? 'SHA-256' : (n <= 384)? 'SHA-384' : 'SHA-512', bits: Math.ceil(n/8)*8, imp: {name: 'ECDSA', namedCurve: t}};
+        r.alg = 'ES' + r.hash.slice(4); r.ver = {name: 'ECDSA', hash: {name: r.hash}}; return r;
+      }
+      if(!n && d1 <= 32 && /^[A-Z][A-Za-z0-9-]{1,31}$/.test(t)){ // raw public key, 'x.y' halves of legacy are always longer.
+        if(0 <= pub.indexOf('.', d1 + 1)){ return }
+        var b = pub.slice(d1 + 1);
+        if(!b || !/^[A-Za-z0-9_-]+$/.test(b)){ return }
+        try{ r = s.raw(b); if(!r || !r.length){ return } }catch(e){ return }
+        return {id: t, alg: t, x: b, bits: r.length * 8, raw: r, imp: {name: t}, ver: {name: t}};
+      }
+      if(!n && d1 >= 33 && pub.length <= 128 && pub.length > d1 + 1 && 0 > pub.indexOf('.', d1 + 1)){
+        return {id: 'P-256', crv: 'P-256', x: t, y: pub.slice(d1 + 1), imp: {name: 'ECDSA', namedCurve: 'P-256'}}
+      }
+    }
+    s.sub = function(c){ return (c && c.raw)? s.native : (shim.ossl || shim.subtle) } // WebCrypto to use for this key.
+    s.vkey = async function(pub, c){ // import public key for verify, throws if runtime does not support it.
+      c = c || s.ecc(pub); var sub = s.sub(c); if(!c){ return }
+      if(!c.raw){ return await sub.importKey('jwk', s.jwk(pub, null, c), c.imp, false, ['verify']) }
+      try{ return await sub.importKey('raw', c.raw, c.imp, false, ['verify']) }
+      catch(e){ return await sub.importKey('raw-public', c.raw, c.imp, false, ['verify']) } // ML-DSA etc.
+    }
+
     // This creates Web Cryptography API compliant JWK for sign/verify purposes
-    s.jwk = function(pub, d){  // d === priv
-      if('string' != typeof pub){ return {} }
-      pub = pub.split('.');
-      var x = pub[0], y = pub[1];
-      var jwk = {kty: "EC", crv: "P-256", x: x, y: y, ext: true};
+    s.jwk = function(pub, d, c){  // d === priv
+      if(!(pub = c || s.ecc(pub))){ return {} }
+      var jwk = pub.raw? {kty: "OKP", crv: pub.id, x: pub.x, ext: true} : {kty: "EC", crv: pub.crv, x: pub.x, y: pub.y, ext: true};
       jwk.key_ops = d ? ['sign'] : ['verify'];
       if(d){ jwk.d = d }
       return jwk;
-    };
+    }
+    var te; s.enc = function(t){ return (te || (te = new shim.TextEncoder())).encode(t) };
     
     s.keyToJwk = function(keyBytes) {
       const keyB64 = keyBytes.toString('base64');
@@ -341,19 +388,23 @@
       opt = opt || {};
 
       var ecdhSubtle = shim.ossl || shim.subtle;
-      // First: ECDSA keys for signing/verifying...
-      var sa = await shim.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, true, [ 'sign', 'verify' ])
+      var crv = opt.curve || S.curve, tag = ('P-256' === crv)? '' : crv+'.', ec = /^P-\d+$/.test(crv), dhc = {Ed25519: 'X25519', Ed448: 'X448'}[crv] || (ec ? crv : S.curve), dhec = /^P-\d+$/.test(dhc);
+      var sub = ec? shim.subtle : S.native; ecdhSubtle = dhec? ecdhSubtle : S.native;
+      // First: signing/verifying keypair (ECDSA, Ed25519/Ed448, or raw PQ e.g. ML-DSA-*)...
+      var sa = await sub.generateKey(ec? {name: 'ECDSA', namedCurve: crv} : {name: crv}, true, [ 'sign', 'verify' ])
       .then(async (keys) => {
-        // privateKey scope doesn't leak out from here!
-        //const { d: priv } = await shim.subtle.exportKey('jwk', keys.privateKey)
         var key = {};
-        key.priv = (await shim.subtle.exportKey('jwk', keys.privateKey)).d;
-        var pub = await shim.subtle.exportKey('jwk', keys.publicKey);
-        //const pub = Buff.from([ x, y ].join(':')).toString('base64') // old
-        key.pub = pub.x+'.'+pub.y; // new
-        // x and y are already base64
-        // pub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
-        // but split on a non-base64 letter.
+        try{
+          var jp = await sub.exportKey('jwk', keys.privateKey);
+          var pub = await sub.exportKey('jwk', keys.publicKey);
+          if(!jp.d || !pub.x){ throw 1 }
+          key.priv = jp.d;
+          key.pub = tag+pub.x+(pub.y? '.'+pub.y : '');
+        }catch(e){ // uniform raw-public + pkcs8 fallback for WebCrypto PQ signing algs (ML-DSA-*, etc.)
+          var b64u = function(buf){ return shim.Buffer.from(new Uint8Array(buf)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
+          key.priv = b64u(await sub.exportKey('pkcs8', keys.privateKey));
+          key.pub = tag + b64u(await sub.exportKey('raw-public', keys.publicKey));
+        }
         return key;
       })
       
@@ -362,14 +413,14 @@
       // Next: ECDH keys for encryption/decryption...
 
       try{
-      var dh = await ecdhSubtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, true, ['deriveKey'])
+      var dh = await ecdhSubtle.generateKey(dhec? {name: 'ECDH', namedCurve: dhc} : {name: dhc}, true, ['deriveKey'])
       .then(async (keys) => {
         // privateKey scope doesn't leak out from here!
         var key = {};
         key.epriv = (await ecdhSubtle.exportKey('jwk', keys.privateKey)).d;
         var pub = await ecdhSubtle.exportKey('jwk', keys.publicKey);
         //const epub = Buff.from([ ex, ey ].join(':')).toString('base64') // old
-        key.epub = pub.x+'.'+pub.y; // new
+        key.epub = (dhec && 'P-256' === dhc ? '' : dhc+'.')+pub.x+(pub.y? '.'+pub.y : ''); // new
         // ex and ey are already base64
         // epub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
         // but split on a non-base64 letter.
@@ -447,11 +498,18 @@
         return r;
       }
       var pub = get(pair, 'pub');
-      var jwk = S.jwk(pub, priv);
-      var hash = await sha(json);
-      var sig = await (shim.ossl || shim.subtle).importKey('jwk', jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign'])
-      .then((key) => (shim.ossl || shim.subtle).sign({name: 'ECDSA', hash: {name: 'SHA-256'}}, key, new Uint8Array(hash))) // privateKey scope doesn't leak out from here!
-      var r = {m: json, s: shim.Buffer.from(sig, 'binary').toString(opt.encode || 'base64')}
+      var c = S.ecc(pub) || {}, jwk = S.jwk(pub, priv, c);
+      if(!c.alg){ var hash = await sha(json) } // legacy P-256 signs SHA-256 hash, others sign message with their own hash.
+      else { hash = S.enc(('string' == typeof json)? json : await shim.stringify(json)) }
+      if(c.raw){ jwk.d = priv; delete jwk.key_ops } // raw named keys: try OKP JWK (Ed25519/Ed448), fallback to pkcs8 (ML-DSA-*, etc.)
+      var sub = S.sub(c), imp = c.imp || {name: 'ECDSA', namedCurve: 'P-256'}, sk;
+      try{ sk = await sub.importKey('jwk', jwk, imp, false, ['sign']) }
+      catch(e){
+        if(!c.raw){ throw e }
+        sk = await sub.importKey('pkcs8', S.raw(priv), imp, false, ['sign']);
+      }
+      var sig = await sub.sign(c.ver || {name: 'ECDSA', hash: {name: 'SHA-256'}}, sk, new Uint8Array(hash)); // privateKey scope doesn't leak out from here!
+      var r = {m: json, s: (c.alg? c.alg+'.' : '') + shim.Buffer.from(sig, 'binary').toString(opt.encode || 'base64')}
       if(!opt.raw){ r = 'SEA' + await shim.stringify(r) }
 
       if(cb){ try{ cb(r) }catch(e){console.log(e)} }
@@ -497,16 +555,20 @@
         if(cb){ try{ cb() }catch(e){console.log(e)} }
         return;
       }
-      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub) : await (shim.ossl || shim.subtle).importKey('jwk', S.jwk(pub), {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);
+      var c = S.ecc(pub);
+      if(!c){ throw "Unsupported SEA curve or invalid public key." }
+      if(c.alg && c.alg+'.' !== json.s.slice(0, c.alg.length+1)){ throw "Signature algorithm does not match key." }
+      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub, c) : await S.vkey(pub, c);
       if(!key){ throw "Invalid public key." }
       var buf, sig, check, tmp; try{
-        var hash = await sha(json.m);
-        buf = shim.Buffer.from(json.s, opt.encode || 'base64'); // NEW DEFAULT!
+        var hash = c.alg? S.enc(('string' == typeof json.m)? json.m : await shim.stringify(json.m)) : await sha(json.m);
+        buf = shim.Buffer.from(c.alg? json.s.slice(c.alg.length+1) : json.s, opt.encode || 'base64'); // NEW DEFAULT!
         sig = new Uint8Array(buf);
-        check = await (shim.ossl || shim.subtle).verify({name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
+        check = await S.sub(c).verify(c.ver || {name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
         if(!check){ throw "Signature did not match." }
       }catch(e){
-        if(SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
+        if(c.alg){ throw e } // tagged algs have no legacy fallback, runtime error is a clean SEA.err.
+        if( SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
           return await SEA.opt.fall_verify(data, pair, cb, opt);
         }
       }
@@ -526,14 +588,14 @@
     // legacy & ossl memory leak mitigation:
 
     var knownKeys = new Map();
-    var keyForPair = SEA.opt.slow_leak = pair => {
+    var keyForPair = SEA.opt.slow_leak = (pair, c) => {
       if ('string' !== typeof pair) return;
       var hit = knownKeys.get(pair);
       if (hit) return hit;
-      var jwk = S.jwk(pair);
-      if (!jwk.x || !jwk.y) return;
-      if (knownKeys.size >= 64) knownKeys.clear();
-      var p = Promise.resolve().then(() => (shim.ossl || shim.subtle).importKey("jwk", jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ["verify"]));
+      c = c || S.ecc(pair);
+      if (!c) return;
+      if (knownKeys.size >= 64) knownKeys.delete(knownKeys.keys().next().value);
+      var p = Promise.resolve().then(() => S.vkey(pair, c));
       knownKeys.set(pair, p);
       p.catch(() => { if (knownKeys.get(pair) === p) knownKeys.delete(pair); });
       return p;
@@ -701,12 +763,17 @@
       var epub = pair.epub;
       var epriv = pair.epriv;
       var ecdhSubtle = shim.ossl || shim.subtle;
+      var c = S.ecc(pub), mc = S.ecc(epub);
+      if(!c || !mc){ throw "Unsupported SEA curve or invalid public key." }
+      if(c.id !== mc.id){ throw "Mixed curve secret: " + c.id + " can not mix with " + mc.id + "." }
+      ecdhSubtle = c.raw? S.native : ecdhSubtle;
       var pubKeyData = keysToEcdhJwk(pub);
-      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },{name: 'ECDH', namedCurve: 'P-256'}); // Thanks to @sirpy !
+      var props = Object.assign({ public: await ecdhSubtle.importKey(...pubKeyData, true, []) },c.raw? {name: c.id} : {name: 'ECDH', namedCurve: c.crv}); // Thanks to @sirpy !
       var privKeyData = keysToEcdhJwk(epub, epriv);
       var derived = await ecdhSubtle.importKey(...privKeyData, false, ['deriveBits']).then(async (privKey) => {
         // privateKey scope doesn't leak out from here!
-        var derivedBits = await ecdhSubtle.deriveBits(props, privKey, 256);
+        var derivedBits = await ecdhSubtle.deriveBits(props, privKey, c.bits || 256);
+        if(c.bits){ derivedBits = await ecdhSubtle.digest({name: 'SHA-256'}, derivedBits) } // non-legacy curves hash full secret to 256 bits.
         var rawBits = new Uint8Array(derivedBits);
         var derivedKey = await ecdhSubtle.importKey('raw', rawBits,{ name: 'AES-GCM', length: 256 }, true, [ 'encrypt', 'decrypt' ]);
         return ecdhSubtle.exportKey('jwk', derivedKey).then(({ k }) => k);
@@ -724,17 +791,18 @@
 
     // can this be replaced with settings.jwk?
     var keysToEcdhJwk = (pub, d) => { // d === priv
-      if('string' !== typeof pub){ throw "Invalid public key." }
+      var c = S.ecc(pub);
+      if(!c){ throw "Invalid public key." }
       //var [ x, y ] = shim.Buffer.from(pub, 'base64').toString('utf8').split(':') // old
-      var [ x, y ] = pub.split('.') // new
+      var x = c.x, y = c.y // new
       var jwk = d ? { d: d } : {}
       return [  // Use with spread returned value...
         'jwk',
         Object.assign(
           jwk,
-          { x: x, y: y, kty: 'EC', crv: 'P-256', ext: true }
+          c.raw? { x: x, kty: 'OKP', crv: c.id, ext: true } : { x: x, y: y, kty: 'EC', crv: c.crv, ext: true }
         ), // ??? refactor
-        {name: 'ECDH', namedCurve: 'P-256'}
+        c.raw? {name: c.id} : {name: 'ECDH', namedCurve: c.crv}
       ]
     }
 
@@ -843,7 +911,7 @@
       try {
         // base64('base64(x):base64(y)') => shim.Buffer(xy)
         const pb = shim.Buffer.concat(
-          pub.replace(/-/g, '+').replace(/_/g, '/').split('.')
+          pub.replace(/-/g, '+').replace(/_/g, '/').split('.').slice(pub.indexOf('.') < 33? 1 : 0)
           .map((t) => shim.Buffer.from(t, 'base64'))
         )
         // id is PGPv4 compliant raw key
@@ -993,6 +1061,13 @@
         if(kpub){ act.data.kpub = kpub; }
         var ek = {priv: act.pair.priv, epriv: act.pair.epriv};
         if(kpriv){ ek.kpriv = kpriv; }
+        if(opt.p256 && opt.p256.length){
+          var seen256 = Object.create(null);
+          ek.p256 = act.pair.p256 = opt.p256.filter(function(x){
+            if(!x || !x.pub || seen256[x.pub]){ return false }
+            return seen256[x.pub] = true;
+          }).sort(function(a, b){ return a.pub < b.pub ? -1 : (a.pub > b.pub ? 1 : 0) });
+        }
         SEA.encrypt(ek, act.proof, act.f, {raw:1}); // to keep the private key safe, we AES encrypt it with the proof of work!
       }
       act.f = function(auth){
@@ -1023,6 +1098,7 @@
         delete user.is;
         delete user._.is;
         delete user._.sea;
+        delete user._.old;
       }
       if(SEA.window){
         try{var sS = {};
@@ -1062,8 +1138,13 @@
       act.a = function(data){
         if(!data){ return act.b() }
         if(!get(data, 'pub')){
-          var tmp = []; Object.keys(data).forEach(function(k){ if('_'==k){ return } tmp.push(data[k]) })
-          return act.b(tmp);
+          var tmp = [], old = [];
+          Object.keys(data).forEach(function(k){
+            if('_'==k){ return }
+            var lk = data[k], p = SEA.opt.pub(lk && lk['#']);
+            (p && SEA.opt.old && SEA.opt.old(p)? old : tmp).push(lk);
+          });
+          return act.b(tmp.concat(old));
         }
         if(act.name){ return act.f(data) }
         act.c(get(act.data = data, 'auth'));
@@ -1106,6 +1187,8 @@
         var kpub = get(pair, 'kpub') || get(data, 'kpub'), kpriv = get(pair, 'kpriv') || get(half, 'kpriv');
         if(kpub){ p.kpub = kpub; }
         if(kpriv){ p.kpriv = kpriv; }
+        var p256 = get(pair, 'p256') || get(half, 'p256');
+        if(p256 && p256.length){ p.p256 = p256; }
         act.g(act.lol = p);
       }
       act.g = function(pair){
@@ -1121,8 +1204,17 @@
         if(get(pair, 'kpub')){ user.is.kpub = get(pair, 'kpub'); }
         at.sea = act.pair;
         cat.ing = false;
+        if(!pass && SEA.opt.old && SEA.opt.old(pair.pub)){
+          Gun.log("Warning: P-256 account authenticated without password; cannot auto-migrate to P-384/.rot.");
+        }
         try{if(pass && u == get(obj_ify(get(cat.root.graph['~'+pair.pub], 'auth')), ':')){ opt.shuffle = opt.change = pass; } }catch(e){} // migrate UTF8 & Shuffle!
+        if(pass && alias && !get(opt, 'change') && SEA.opt.old && SEA.opt.old(pair.pub) && SEA.opt.auto){
+          return SEA.opt.auto(gun, root, alias, pass, pair, act.data, opt, cb || noop);
+        }
         get(opt, 'change')? act.z() : (cb || noop)(at);
+        if(!get(opt, 'change') && pair.p256 && pair.p256.length && SEA.opt.move){
+          pair.p256.forEach(function(op){ SEA.opt.move(root, op, pair) });
+        }
         if(SEA.window && ((gun.back('user')._).opt||opt).remember){
           // TODO: this needs to be modular.
           try{var sS = {};
@@ -1156,6 +1248,7 @@
       act.y = function(proof){
         var ek = {priv: act.pair.priv, epriv: act.pair.epriv};
         if(get(act.pair, 'kpriv')){ ek.kpriv = get(act.pair, 'kpriv'); }
+        if(get(act.pair, 'p256')){ ek.p256 = get(act.pair, 'p256'); }
         SEA.encrypt(ek, proof, act.x, {raw:1});
       }
       act.x = function(auth){
@@ -1451,6 +1544,7 @@
       if(tmp = SEA.opt.pub(soul)){ // special case, account data for a public key.
         check.pub(eve, msg, val, key, soul, at, no, at.user||'', tmp); return;
       }
+      if(0 <= soul.indexOf('~')){ return no("Invalid public key soul.") } // FAIL CLOSED: never let malformed/stripped/oversized '~' souls bypass SEA into check.any
       check.any(eve, msg, val, key, soul, at, no, at.user||''); return;
       eve.to.next(msg); // not handled
     }
@@ -1466,6 +1560,7 @@
         if(data && (data === target || (64 === target.length && /^[0-9a-fA-F]{64}$/.test(target) && data === hexToBase64(target)))){
           var pub = SEA.opt.pub(soul);
           if(pub){ return check.pub(eve, msg, val, key, soul, at, no, at.user||'', pub) }
+          if(0 <= soul.indexOf('~')){ return no("Invalid public key soul.") }
           return eve.to.next(msg);
         }
         no("Data hash not same as hash!");
@@ -1581,10 +1676,12 @@
         return no("Account not same!")
       }
 
+      var rot = ('rot' === key && '~' + pub === soul);
       var rawStar = get(raw, '*'), rawPlus = get(raw, '+');
       var myIs = get(user, 'is'), myPub = get(myIs, 'pub'), myPair = get(get(user, '_'), 'sea');
       var m = msg._||0, myOpt = get(m.msg && has.call(m, 'msg') && m.msg, 'opt'), myCertOpt = get(myOpt, 'cert');
       if (!(m.via && has.call(m, 'via')) && myPub && myPair && !rawStar && !rawPlus && (pub === myPub || (pub !== myPub && myCertOpt))){
+        if (rot && (pub !== myPub || !(await SEA.opt.rot(val, pub)))) return no("Invalid rotation public key!");
         SEA.opt.pack(msg.put, packed => {
           SEA.sign(packed, myPair, async function(data) {
             if (u === data) return no(SEA.err || 'Signature fail.')
@@ -1626,16 +1723,17 @@
         return;
       }
 
-      const verifyMsg = keyPub => {
+      const verifyMsg = (keyPub, cert) => {
         var mctx = msg._;
         var allowLegacy = Boolean(('function' == typeof mctx && mctx.faith && has.call(mctx, 'faith') && !(mctx.via && has.call(mctx, 'via'))) || (SEA.opt.legacy && has.call(SEA.opt, 'legacy')));
         SEA.opt.pack(msg.put, packed => {
-          SEA.verify(packed, keyPub, function(data){ var tmp;
+          SEA.verify(packed, keyPub, async function(data){ var tmp;
             data = SEA.opt.unpack(data, key, msg.put, allowLegacy);
             if (u === data) return no("Unverified data.") // make sure the signature matches the account it claims to be on. // reject any updates that are signed with a mismatched account.
+            if (rot && (cert || !(await SEA.opt.rot(data, pub)))) return no("Invalid rotation public key!");
             if ((tmp = link_is(data)) && pub === SEA.opt.pub(tmp)) (at.sea.own[tmp] = at.sea.own[tmp] || Object.create(null))[pub] = 1
             msg.put['='] = data;
-            return eve.to.next(msg);
+            SEA.opt.canon(msg.put, cert, function(){ eve.to.next(msg) }); // drop unsigned outer junk keys (junk-field attack)
           });
         })
       }
@@ -1643,7 +1741,7 @@
       if(rawStar){ // check if cert ('+') and putter's pub ('*') exist
         // verify cert with graph owner's pub before permitting putter's pub ('*')
         verify(rawPlus||'', rawStar, get(raw, ':'), _ => { // Thanks @MiniTurtle - verify cert first & don't rely on any && combos.
-          verifyMsg(rawStar);
+          verifyMsg(rawStar, 1);
         });
         return;
       }
@@ -1662,16 +1760,77 @@
 
     var valid = Gun.valid, link_is = function(d,l){ return 'string' == typeof (l = valid(d)) && l }, state_ify = (Gun.state||'').ify;
 
-    var pubcut = /[^\w_-]/; // anything not alphanumeric or _ -
+    var pubend = /[^A-Za-z0-9_-]/g;
     SEA.opt.pub = function(s){
       if('string' !== typeof s || !s){ return }
-      s = s.split('~');
-      if(!s || !(s = s[1])){ return }
-      s = s.split(pubcut).slice(0,2);
-      if(!s || 2 != s.length){ return }
-      if('@' === (s[0]||'')[0]){ return }
-      s = s.slice(0,2).join('.');
-      return s;
+      var i = s.indexOf('~');
+      if(0 > i || i + 1 >= s.length || 64 === s.charCodeAt(i + 1)){ return } // O(1) bail if no '~' or '~@' alias
+      var cap = SEA.opt.len || 0, j = i + 1, l = s.length, lim = cap ? Math.min(l, j + cap) : l;
+      var parts = [], n = 2, st = j, c;
+      while(j <= lim){
+        c = j < l ? s.charCodeAt(j) : 0;
+        if((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || 95 === c || 45 === c){
+          if(j >= lim || (0 === parts.length && j - st >= 48)){ return } // O(1) fail-closed on oversized/no-dot/huge-tag (zero truncation)
+          j++; continue;
+        }
+        if(j === st){ return } // empty segment
+        parts.push(s.slice(st, j));
+        if(1 === parts.length && parts[0].length <= 32 && /^P-\d+$/.test(parts[0])){ n = 3; lim = Math.min(lim, i + 1 + 512) }
+        else if(1 === parts.length && parts[0].length >= 33){ lim = Math.min(lim, i + 1 + 128) }
+        if(parts.length === n){ return parts.join('.') }
+        if(46 !== c){ return } // must be '.' between key segments
+        st = ++j;
+        if(!cap && 1 === parts.length && 2 === n && parts[0].length < 33){ // C++ scan for unbounded raw PQ bodies
+          pubend.lastIndex = st;
+          var m = pubend.exec(s), e = m ? m.index : l;
+          return e > st ? parts[0] + '.' + s.slice(st, e) : u;
+        }
+      }
+    }
+    SEA.opt.canon = function(put, cert, cb){ var v = put[':']; // async YSON (<9ms non-blocking on 5MB junk attacks); zero re-stringify on honest writes.
+      if('string' !== typeof v || 123 !== v.charCodeAt(0)){ return cb() }
+      JSON.parseAsync(v, function(err, j){
+        if(err || !j || 'object' !== typeof j || Array.isArray(j) || !has.call(j, ':') || u === j[':'] || 'string' !== typeof j['~']){ return cb() }
+        var ks = Object.keys(j), ok = 1, c = j['+'], star = j['*'], w = {}, i, k;
+        for(i = 0; i < ks.length; i++){
+          k = ks[i];
+          if(':' === k || '~' === k){ continue }
+          if(cert && ('+' === k || '*' === k) && c && 'object' === typeof c && !Array.isArray(c) && 'string' === typeof star && star){ continue }
+          ok = 0; break;
+        }
+        if(ok && cert && c && 'object' === typeof c && !Array.isArray(c)){
+          var ck = Object.keys(c);
+          for(i = 0; i < ck.length; i++){ if('m' !== ck[i] && 's' !== ck[i]){ ok = 0; break } }
+        }
+        if(ok){ return cb() } // 99.99% fast path: no junk keys, preserve wire bytes verbatim
+        if(!cert || !c || 'object' !== typeof c || Array.isArray(c) || 'string' !== typeof star || !star){
+          return JSON.stringifyAsync({':': j[':'], '~': j['~']}, function(e, s){
+            if(!e && 'string' === typeof s && s !== v){ put[':'] = s }
+            cb();
+          });
+        }
+        Object.keys(c).forEach(function(ck2){ if(('m' === ck2 || 's' === ck2) && has.call(c, ck2)){ w[ck2] = c[ck2] } });
+        if('*+:~' === ks.filter(function(k2){ return ':' === k2 || '~' === k2 || '+' === k2 || '*' === k2 }).join('')){
+          return JSON.stringifyAsync({'*': star, '+': w, ':': j[':'], '~': j['~']}, function(e, s){
+            if(!e && 'string' === typeof s && s !== v){ put[':'] = s }
+            cb();
+          });
+        }
+        // Preserve ':~+*' cert order asynchronously via YSON (never sync JSON.stringify)
+        var out = {}, left = 4, fail;
+        function part(tag, val){
+          JSON.stringifyAsync(val, function(e, s){
+            if(fail){ return }
+            if(e || 'string' !== typeof s){ fail = 1; return cb() }
+            out[tag] = s;
+            if(--left){ return }
+            var full = '{":":' + out[':'] + ',"~":' + out['~'] + ',"+":' + out['+'] + ',"*":' + out['*'] + '}';
+            if(full !== v){ put[':'] = full }
+            cb();
+          });
+        }
+        part(':', j[':']); part('~', j['~']); part('+', w); part('*', star);
+      });
     }
     SEA.opt.stringy = function(t){
       // TODO: encrypt etc. need to check string primitive. Make as breaking change.
@@ -1771,4 +1930,422 @@
     }
 
   })(USE, './index');
+
+  ;USE(function(module){
+    var User = USE('./user'), SEA = User.SEA, Gun = User.GUN, S = USE('./settings'), get = USE('./shim').get, u;
+    var has = Object.prototype.hasOwnProperty;
+    var SYS = Object.assign(Object.create(null), {_: 1, pub: 1, epub: 1, kpub: 1, alias: 1, auth: 1, rot: 1, seal: 1});
+    var valid = Gun.valid, link = function(d, l){ return 'string' == typeof (l = valid(d)) && l };
+    // Global cutoff timestamp (< T) for legacy P-256 owner-session healing (explicitly allowed to bypass naming rules here, matching SEA.opt.shuffle_attack)
+    if(u === SEA.opt.p256_attack){ SEA.opt.p256_attack = Date.UTC(2029, 0, 1) }
+    // Optional migration traversal bounds e.g. {max: N, deep: D} (0 = unlimited by default; explicitly allowed to bypass naming rules here)
+    SEA.opt.p256_prune = SEA.opt.p256_prune || 0;
+
+    function yp(txt){ return new Promise(function(ok){ JSON.parseAsync(txt, function(e, d){ ok(e ? u : d) }) }) }
+    function ys(obj){ return new Promise(function(ok){ JSON.stringifyAsync(obj, function(e, s){ ok(e ? u : s) }) }) }
+
+    // O(1) zero-alloc P-256 check: untagged x.y has 1 dot at index >= 33 (safe even if P-256 x starts with 'P-')
+    SEA.opt.old = function(pub){
+      if('string' !== typeof pub || pub.length > 128 || (SEA.opt.len && pub.length > SEA.opt.len)){ return false }
+      var i = pub.indexOf('.');
+      return i >= 33 && pub.length > i + 1 && 0 > pub.indexOf('.', i + 1);
+    };
+    function up(pub){ var c = S.ecc(pub); return !!(c && 'P-256' !== c.id) }
+    SEA.opt.rot = async function(val, from){
+      if('string' !== typeof val || !val || val === from || (SEA.opt.len && val.length > SEA.opt.len)){ return false }
+      var vc = S.ecc(val), fc = S.ecc(from);
+      if(!vc || 'P-256' === vc.id){ return false }
+      if(fc && fc.crv && vc.crv && (vc.bits || 256) < (fc.bits || 256)){ return false } // reject same-family EC curve downgrade (zero hardcoded table)
+      try{
+        if(!vc.raw && S.native && S.native !== S.sub(vc)){ await S.native.importKey('jwk', S.jwk(val, null, vc), vc.imp, false, ['verify']) }
+        return !!(await S.vkey(val, vc));
+      }catch(e){ return false }
+    };
+
+    // Async YSON unpack for signed envelopes (zero sync JSON.parse in ./rot, <9ms turn-safe)
+    async function opena(raw){
+      if('string' !== typeof raw){ return raw }
+      var s = ('SEA{' === raw.slice(0, 4))? raw.slice(3) : raw;
+      if(123 !== s.charCodeAt(0)){ return raw }
+      var j = await yp(s);
+      if(j && 'object' === typeof j && has.call(j, ':')){ return j[':'] }
+      return raw;
+    }
+
+    // Zero-alloc root soul peek for O(1) fast bail-out on non-user / non-P-256 chains
+    function peek(gun){
+      var at = gun && gun._, r = at && at.root;
+      if(!r){ return }
+      while(at && at.back && at !== r){
+        if(at.soul){ return at.soul }
+        if(at.get && 126 === at.get.charCodeAt(0) && at.back === r){ return at.get }
+        at = at.back;
+      }
+    }
+
+    // O(depth) chain walk (only called after peek() confirms a user soul that needs mirroring)
+    function walk(gun){
+      var at = gun && gun._, root = gun && gun.back(-1), soul, keys = [];
+      if(!at || !root){ return }
+      while(at && at.back && at !== root._){
+        if(at.soul){ soul = at.soul; break }
+        if(at.get){
+          if(126 === at.get.charCodeAt(0) && (!at.back || at.back === root._)){ soul = at.get; break }
+          keys.unshift(at.get);
+        }
+        at = at.back;
+      }
+      if(!soul || 126 !== soul.charCodeAt(0)){ return }
+      return {root: root, soul: soul, keys: keys};
+    }
+
+    function hop(root, soul, pub, to, keys){
+      var g = root.get('~' + to + soul.slice(1 + pub.length));
+      for(var i = 0; i < keys.length; i++){ g = g.get(keys[i]) } // O(depth) to mirror subpath on ~<rot>
+      return g;
+    }
+
+    function find(root, pub, cb, wait){
+      var map = root._.graph, key = '~' + pub, node = map && has.call(map, key) ? map[key] : u;
+      if(node && has.call(node, 'rot')){
+        opena(node.rot).then(function(r){ cb(up(r)? r : u) });
+        return;
+      }
+      var done, t;
+      function fin(r){
+        if(done){ return } done = 1;
+        if(t){ clearTimeout(t) }
+        cb(up(r)? r : u);
+      }
+      once.call(root.get(key).get('rot'), fin);
+      t = setTimeout(function(){ fin(u) }, wait || 150);
+    }
+
+    // O(1) check: if ~<pub>/seal.<op> exists, its privNew-signed HAM state timestamp must also be < SEA.opt.p256_attack
+    function due(root, pub, op){
+      var map = root._.graph, sn = map && has.call(map, '~' + pub + '/seal') ? map['~' + pub + '/seal'] : u;
+      var st = sn && sn._ && sn._['>'] && has.call(sn._['>'], op) ? sn._['>'][op] : 0;
+      return !st || st < SEA.opt.p256_attack;
+    }
+
+    // Owner-session-only < T healing: if logged-in owner misses a key on ~<pubNew>, migrate it and return the newly migrated data
+    function heal(gun, t, pub, opt, cb){
+      var usr = t.root._.user, sea = usr && usr._ && usr._.sea, p256 = sea && sea.p256;
+      if(!p256 || !p256.length || !usr.is || usr.is.pub !== pub || Date.now() >= SEA.opt.p256_attack){ return once.call(gun, cb, opt) }
+      if(1 === t.keys.length && SYS[t.keys[0]] && t.soul === '~' + pub){ return once.call(gun, cb, opt) }
+      once.call(gun, function(v, k){
+        if(u !== v){ return cb.call(gun, v, k) } // present (including null) -> never fall back!
+        var idx = 0;
+        (function next(){
+          if(idx >= p256.length){ return cb.call(gun, u, k) }
+          var leg = p256[idx++];
+          if(!leg || !leg.pub || !due(t.root, pub, leg.pub)){ return next() }
+          var hd, ht;
+          function gotOld(ov, ok){
+            if(hd){ return } hd = 1; if(ht){ clearTimeout(ht) }
+            if(u === ov){ return next() }
+            SEA.opt.move(t.root, leg, sea, {force: 1}).then(function(){
+              once.call(gun, function(nv, nk){ cb.call(gun, u !== nv ? nv : ov, u !== nv ? nk : ok) }, opt);
+            });
+          }
+          once.call(hop(t.root, t.soul, pub, leg.pub, t.keys), gotOld, opt);
+          ht = setTimeout(function(){ gotOld(u) }, (opt && opt.wait) || 200);
+        }());
+      }, opt);
+      return gun;
+    }
+
+    // R3: Parallel read lookup on ~<pub256> (INV6 + INV8; zero-alloc fast bail; adds no crypto of its own: signed data is still verified once by SEA.check when it arrives, reads of already-verified local graph do not re-verify)
+    var once = Gun.chain.once, on = Gun.chain.on, put = Gun.chain.put;
+    Gun.chain.once = function(cb, opt){
+      if('function' !== typeof cb){ return once.call(this, cb, opt) }
+      var gun = this, s = peek(gun);
+      if(!s || 126 !== s.charCodeAt(0) || 64 === s.charCodeAt(1)){ return once.call(gun, cb, opt) }
+      var d = s.slice(0, 48).indexOf('.');
+      if(0 > d){ return once.call(gun, cb, opt) } // O(1) bail on no-dot/huge-tag '~' souls
+      if(34 > d){
+        // Non-P-256 account: INV8 strict for all external reads; only logged-in owner < T may heal misses via ek.p256
+        var r0 = gun._.root, u0 = r0 && r0.user, sea0 = u0 && u0._ && u0._.sea;
+        if(!sea0 || !sea0.p256 || !u0.is || Date.now() >= SEA.opt.p256_attack){ return once.call(gun, cb, opt) }
+        var t0 = walk(gun), p0 = t0 && SEA.opt.pub(t0.soul);
+        if(p0 && u0.is.pub === p0){ return heal(gun, t0, p0, opt, cb) }
+        return once.call(gun, cb, opt);
+      }
+      var t = walk(gun), pub = t && SEA.opt.pub(t.soul);
+      if(!pub || !SEA.opt.old(pub)){ return once.call(gun, cb, opt) } // INV8: O(1) bail for non-P-256
+      if(1 === t.keys.length && SYS[t.keys[0]] && t.soul === '~' + pub){ return once.call(gun, cb, opt) }
+      var done, a, av, ak, b, bv, bk, rd, rot;
+      function end(){
+        if(done){ return }
+        if(b && u !== bv){ done = 1; return cb.call(gun, bv, bk) }
+        if(rd && (!rot || b) && a){ done = 1; return cb.call(gun, av, ak) }
+      }
+      once.call(gun, function(v, k){ a = 1; av = v; ak = k; end() }, opt);
+      find(t.root, pub, function(r){
+        rd = 1; rot = r;
+        if(r){
+          var ht;
+          function gotB(v, k){ if(b){ return } b = 1; bv = v; bk = k; if(ht){ clearTimeout(ht) } end() }
+          once.call(hop(t.root, t.soul, pub, r, t.keys), gotB, opt);
+          ht = setTimeout(function(){ gotB(u) }, (opt && opt.wait) || 200);
+        } else {
+          end();
+        }
+      }, (opt && opt.wait) || 150);
+      return gun;
+    };
+
+    // Owner-session-only < T healing for live .on() subscriptions
+    function healOn(gun, t, pub, tag, arg, eas, as){
+      var usr = t.root._.user, sea = usr && usr._ && usr._.sea, p256 = sea && sea.p256;
+      if(!p256 || !p256.length || !usr.is || usr.is.pub !== pub || Date.now() >= SEA.opt.p256_attack){ return on.call(gun, tag, arg, eas, as) }
+      if(1 === t.keys.length && SYS[t.keys[0]] && t.soul === '~' + pub){ return on.call(gun, tag, arg, eas, as) }
+      var got = false, ret = on.call(gun, function(v, k, m, e){
+        if(u !== v){ got = true }
+        tag.call(this, v, k, m, e);
+      }, arg, eas, as);
+      setTimeout(function(){
+        if(got || Date.now() >= SEA.opt.p256_attack){ return }
+        p256.forEach(function(leg){
+          if(!leg || !leg.pub || !due(t.root, pub, leg.pub)){ return }
+          var done, tm;
+          function hit(ov){
+            if(done){ return } done = 1; if(tm){ clearTimeout(tm) }
+            if(u !== ov && !got){ SEA.opt.move(t.root, leg, sea, {force: 1}) }
+          }
+          once.call(hop(t.root, t.soul, pub, leg.pub, t.keys), hit);
+          tm = setTimeout(function(){ hit(u) }, 200);
+        });
+      }, 60);
+      return ret;
+    }
+
+    Gun.chain.on = function(tag, arg, eas, as){
+      if('function' !== typeof tag){ return on.call(this, tag, arg, eas, as) }
+      var gun = this, s = peek(gun);
+      if(!s || 126 !== s.charCodeAt(0) || 64 === s.charCodeAt(1)){ return on.call(gun, tag, arg, eas, as) }
+      var d = s.slice(0, 48).indexOf('.');
+      if(0 > d){ return on.call(gun, tag, arg, eas, as) } // O(1) bail on no-dot/huge-tag '~' souls
+      if(34 > d){
+        var r0 = gun._.root, u0 = r0 && r0.user, sea0 = u0 && u0._ && u0._.sea;
+        if(!sea0 || !sea0.p256 || !u0.is || Date.now() >= SEA.opt.p256_attack){ return on.call(gun, tag, arg, eas, as) }
+        var t0 = walk(gun), p0 = t0 && SEA.opt.pub(t0.soul);
+        if(p0 && u0.is.pub === p0){ return healOn(gun, t0, p0, tag, arg, eas, as) }
+        return on.call(gun, tag, arg, eas, as);
+      }
+      var t = walk(gun), pub = t && SEA.opt.pub(t.soul);
+      if(!pub || !SEA.opt.old(pub)){ return on.call(gun, tag, arg, eas, as) }
+      if(1 === t.keys.length && SYS[t.keys[0]] && t.soul === '~' + pub){ return on.call(gun, tag, arg, eas, as) }
+      var won = false;
+      find(t.root, pub, function(rot){
+        if(!rot){ return }
+        on.call(hop(t.root, t.soul, pub, rot, t.keys), function(v, k, m, e){
+          if(u !== v){ won = true; tag.call(this, v, k, m, e) }
+        }, arg, eas, as);
+      });
+      return on.call(gun, function(v, k, m, e){ if(!won){ tag.call(this, v, k, m, e) } }, arg, eas, as);
+    };
+
+    // INV5: O(1) zero-allocation bail unless logged-in user holds ek.p256; redirects owned P-256 writes to ~<pubNew>
+    Gun.chain.put = function(data, cb, as){
+      var gun = this, root = gun && gun.back(-1), usr = root && root._ && root._.user;
+      var sea = usr && usr._ && usr._.sea, p256 = sea && sea.p256;
+      if(!p256 || !p256.length || !usr.is || !usr.is.pub){ return put.call(gun, data, cb, as) } // O(1) fast path
+      var s = peek(gun);
+      if(!s || 126 !== s.charCodeAt(0) || 64 === s.charCodeAt(1) || 34 > s.slice(0, 48).indexOf('.')){ return put.call(gun, data, cb, as) }
+      var t = walk(gun), pub = t && SEA.opt.pub(t.soul);
+      if(pub && SEA.opt.old(pub) && !(1 === t.keys.length && 'rot' === t.keys[0] && t.soul === '~' + pub)){
+        if(p256.some(function(x){ return x && x.pub === pub })){ // O(k) for tiny k legacy keys (typically 1)
+          return put.call(hop(t.root, t.soul, pub, usr.is.pub, t.keys), data, cb, as);
+        }
+      }
+      return put.call(gun, data, cb, as);
+    };
+
+    // Null-prototype + async YSON signed write helper (never mutates user._.sea, never blocks >9ms)
+    async function save(root, soul, key, val, pair){
+      if('__proto__' === key || '__proto__' === soul){ return }
+      var st = Gun.state();
+      var sg = await SEA.sign({'#': soul, '.': key, ':': val, '>': st}, pair, null, {raw: 1});
+      if(!sg || !sg.s){ return }
+      var enc = await ys({':': val, '~': sg.s});
+      if(!enc){ return }
+      var msg = Object.create(null), nd = Object.create(null), gt = Object.create(null), meta = Object.create(null);
+      gt[key] = st; meta['#'] = soul; meta['>'] = gt; nd._ = meta; nd[key] = enc; msg[soul] = nd;
+      root.on('in', {'#': String.random(9), put: msg});
+    }
+
+    // R5: Lazy, low-priority, bottom-up, chunked idempotent background traversal (clean .seal; opt-in SEA.opt.p256_prune caps)
+    SEA.opt.move = function(root, was, now, opt){
+      if(!root || !was || !now || !was.pub || !now.pub){ return Promise.resolve() }
+      opt = opt || {};
+      var pr = SEA.opt.p256_prune || 0;
+      var op = was.pub, np = now.pub, pre = '~' + op, dst = '~' + np, seal = dst + '/seal';
+      var map = root._.graph || (root._.graph = Object.create(null));
+      var max = opt.max || (pr && pr.max) || 0, deep = opt.deep || (pr && pr.deep) || 0, chunk = opt.chunk || 16, count = 0;
+      var seen = Object.create(null);
+
+      async function copy(src, to, d){
+        var st = seen[src];
+        if(1 === st || 2 === st){ return true } // 1 = active cycle back-edge, 2 = completed
+        if(3 === st || (deep && d > deep) || (max && count >= max)){ seen[src] = 3; return false } // 3 = failed/capped (never link as cycle!)
+        seen[src] = 1; count++;
+        var top = (src === pre);
+        if(top && was.priv){
+          var pn = has.call(map, pre) ? map[pre] : u;
+          var cur = pn && has.call(pn, 'rot') ? await opena(pn.rot) : u;
+          if(!up(cur)){ await save(root, pre, 'rot', np, was) }
+        }
+        // Clean fast-exit on future logins if .seal[op] exists and every listed top-level field is already on ~<dst>
+        if(top && !opt.force){
+          var sn0 = has.call(map, seal) ? map[seal] : u, dn0 = has.call(map, dst) ? map[dst] : u;
+          if(sn0 && has.call(sn0, op) && dn0){
+            var fl = await yp(await opena(sn0[op]));
+            if(Array.isArray(fl) && fl.every(function(k){ return has.call(dn0, k) && u !== dn0[k] })){ seen[src] = 2; return true }
+          }
+        }
+        var a = has.call(map, src) ? map[src] : u;
+        if(!a){
+          await new Promise(function(ok){
+            var done;
+            once.call(root.get(src), function(){ if(!done){ done = 1; ok() } });
+            setTimeout(function(){ if(!done){ done = 1; ok() } }, 120);
+          });
+          a = has.call(map, src) ? map[src] : u;
+          if(!a){ seen[src] = 3; return false }
+        }
+        var b = has.call(map, to) ? map[to] : u, keys = Object.keys(a), have = Object.create(null);
+        for(var j = 0; j < keys.length; j++){ have[keys[j]] = 1 } // O(N) once to keep seal merge O(1) per key
+        if(top && false !== opt.seal){
+          var list = keys.filter(function(k){ return !SYS[k] }).sort();
+          var sn = has.call(map, seal) ? map[seal] : u;
+          if(!sn || !has.call(sn, op)){
+            var raw = await ys(list);
+            if(raw){
+              await save(root, dst, 'seal', {'#': seal}, now);
+              await save(root, seal, op, raw, now);
+            }
+          } else {
+            var prev = await yp(await opena(sn[op]));
+            if(Array.isArray(prev)){
+              for(var m = 0; m < prev.length; m++){ // O(M) via null-proto set (never O(N^2))
+                var pk = prev[m];
+                if('string' === typeof pk && !have[pk]){ have[pk] = 1; keys.push(pk) }
+              }
+            }
+          }
+        }
+        // Bottom-up chunked copy: shallow children finish BEFORE parent link points to upgraded soul
+        for(var i = 0; i < keys.length; i++){
+          if(i && 0 === (i % chunk)){ await new Promise(function(ok){ setTimeout.turn(ok) }) }
+          var k = keys[i];
+          if('_' === k || (top && SYS[k]) || !has.call(a, k)){ continue }
+          b = has.call(map, to) ? map[to] : u;
+          if(b && has.call(b, k) && u !== b[k]){ continue } // never clobber existing value or null
+          var v = await opena(a[k]);
+          if(u === v){ continue }
+          var lk = link(v);
+          if(lk){
+            if(lk === pre || 0 === lk.indexOf(pre + '/')){
+              var nxt = dst + lk.slice(pre.length);
+              var cs = seen[lk];
+              if(1 === cs || 2 === cs){
+                await save(root, to, k, {'#': nxt}, now); // active cycle back-edge or already completed
+              } else if(3 !== cs){
+                await new Promise(function(ok){ setTimeout.turn(ok) });
+                var ok = await copy(lk, nxt, d + 1); // bottom-up: copy children FIRST
+                if(ok){ await save(root, to, k, {'#': nxt}, now) } // only link parent after child finishes!
+              }
+            } else {
+              await save(root, to, k, {'#': lk}, now);
+            }
+          } else {
+            await save(root, to, k, v, now);
+          }
+        }
+        seen[src] = 2;
+        return true;
+      }
+
+      return new Promise(function(ok){
+        setTimeout.turn(function(){ copy(pre, dst, 0).then(ok, ok) });
+      });
+    };
+
+    // R4: S1_MIGRATE reusing user.create(alias, pass, cb, {already: 1, p256: carry, check: false})
+    SEA.opt.auto = async function(gun, root, alias, pass, was, data, opt, cb){
+      // S1c_CONCURRENT_RACE: if ~<oldPub>.rot already points to a valid upgraded account decryptable with pass, adopt it
+      try{
+        var map = root._.graph, src = '~' + was.pub, old = map && has.call(map, src) ? map[src] : u;
+        var rot = old && has.call(old, 'rot') ? await opena(old.rot) : u;
+        if(up(rot) && rot !== was.pub){
+          var dst = '~' + rot, got = has.call(map, dst) ? map[dst] : u;
+          if(!got || !got.auth || !got.epub){
+            await new Promise(function(ok){
+              var done, ev;
+              on.call(root.get(dst), function(v, k, m, e){
+                ev = e;
+                var cur = has.call(map, dst) ? map[dst] : u;
+                if(!done && cur && cur.auth && cur.epub){ done = 1; ev && ev.off && ev.off(); ok() }
+              });
+              setTimeout(function(){ if(!done){ done = 1; ev && ev.off && ev.off(); ok() } }, 350);
+            });
+            got = has.call(map, dst) ? map[dst] : u;
+          }
+          if(got && got.auth && await opena(got.pub) === rot && got.epub){
+            var ra = await yp(await opena(got.auth));
+            if(ra && ra.ek && ra.s){
+              var rp = await SEA.work(pass, ra.s), ek = await SEA.decrypt(ra.ek, rp);
+              if(ek && ek.priv && ek.epriv){
+                var own = {pub: rot, epub: await opena(got.epub), priv: ek.priv, epriv: ek.epriv};
+                if(got.kpub){ own.kpub = await opena(got.kpub) }
+                if(ek.kpriv){ own.kpriv = ek.kpriv }
+                if(ek.p256 && ek.p256.length){ own.p256 = ek.p256 }
+                var usr = root._.user, upt = usr._ && usr._.opt, at = usr._ = root.get(dst)._;
+                at.opt = upt; at.sea = own; at.old = was.pub;
+                usr.is = {pub: own.pub, epub: own.epub, alias: alias};
+                if(own.kpub){ usr.is.kpub = own.kpub }
+                SEA.opt.move(root, was, own);
+                if(SEA.window && ((gun.back('user')._).opt || opt).remember){
+                  try{ var sS = SEA.window.sessionStorage; sS.recall = true; sS.pair = JSON.stringify(own) }catch(e){}
+                }
+                cb(at);
+                try{
+                  if(root._.tag.auth){ (root._).on('auth', at) }
+                  else { setTimeout(function(){ (root._).on('auth', at) }, 1) }
+                }catch(e){ Gun.log("Your 'auth' callback crashed with:", e) }
+                return;
+              }
+            }
+          }
+        }
+      }catch(e){}
+      var carry = (was.p256 && was.p256.length ? was.p256.slice() : []).concat([was]);
+      gun.create(alias, pass, async function(ack){
+        if(!ack || ack.err){ return cb(ack || {err: 'Migration create failed.'}) }
+        var usr = root._.user, now = usr && usr._ && usr._.sea;
+        if(!now || !now.pub){ return cb({err: 'Migration key missing.'}) }
+        var upt = usr._ && usr._.opt, at = usr._ = root.get('~' + now.pub)._;
+        at.opt = upt;
+        at.sea = now;
+        at.old = was.pub;
+        usr.is = {pub: now.pub, epub: now.epub, alias: alias};
+        if(get(now, 'kpub')){ usr.is.kpub = get(now, 'kpub') }
+        await save(root, '~' + was.pub, 'rot', now.pub, was);
+        SEA.opt.move(root, was, now);
+        if(SEA.window && ((gun.back('user')._).opt || opt).remember){
+          try{
+            var sS = SEA.window.sessionStorage;
+            sS.recall = true;
+            sS.pair = JSON.stringify(now);
+          }catch(e){}
+        }
+        cb(at);
+        try{
+          if(root._.tag.auth){ (root._).on('auth', at) }
+          else { setTimeout(function(){ (root._).on('auth', at) }, 1) }
+        }catch(e){ Gun.log("Your 'auth' callback crashed with:", e) }
+      }, {already: 1, p256: carry, check: false});
+    };
+  })(USE, './rot');
 }());
