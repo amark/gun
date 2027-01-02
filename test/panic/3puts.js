@@ -118,12 +118,15 @@ describe("Put ACK", function(){
 		var tests = [], i = 0;
 		browsers.each(function(client, id){
 			tests.push(client.run(function(test){
+				test.async();
 				try{ localStorage.clear() }catch(e){}
 				try{ indexedDB.deleteDatabase('radata') }catch(e){}
 				var env = test.props;
 				var gun = Gun({peers: 'http://'+ env.config.IP + ':' + (env.config.port + 1) + '/gun', localStorage: window.ALICE? false : true});
 				window.ref = gun.get('test');
 				if(!window.ALICE){ window.ref.map().on(function(){ }); }
+				var done = 0;
+				gun.on('hi', function(){ if(!done++){ setTimeout(test.done, 100); } });
 			}, {i: i += 1, config: config})); 
 		});
 		return Promise.all(tests);
@@ -139,7 +142,8 @@ describe("Put ACK", function(){
 				ref.get(i).put({hello: 'world'}, function(ack){
 					//console.log("acked:", JSON.stringify(ack.ok) || ('err:'+ack.err));
 					if(ack.err){ put_failed }
-					if(++d !== test.props.puts){ return }
+					if(++d % 200 === 0){ console.log("acked:", d); }
+					if(d !== test.props.puts){ return }
 					console.log("all success", d);
 					test.done();
 				});
