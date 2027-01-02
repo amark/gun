@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<script src="../../web.js"></script>
+<style>
+  main { box-sizing: border-box; padding: 1em 2em; color: white; font: 20px/1.5 Georgia, serif; }
+  p { max-width: 42em; margin: 0 0 1em; }
+  input:not([type=range]) { margin: .5em 0 1em; max-width: 42em; background: rgba(0, 0, 0, .2); color: white; border: 1px solid rgba(255, 255, 255, .45); }
+  input::placeholder { color: rgba(255, 255, 255, .75); }
+  label, input[type=range] { max-width: 42em; color: white; }
+</style>
+</head><body>
+<main><h1></h1></main>
+<script>
+;(function(){
+var q = new URLSearchParams(location.search), c = q.get('c') || 'red', n = +(q.get('n') || 40), edit = q.get('edit'), i, p, inp, lbl, out, rng;
+var bg = {red: '#f23838', orange: '#f28c28', yellow: '#e6c419', green: '#2fb34a', blue: '#2f7df2', indigo: '#4b3fd1', violet: '#a33fd1', pink: '#f23fa0', teal: '#17a2a2'}[c] || c;
+document.documentElement.style.background = bg;
+document.body.style.background = bg;
+document.querySelector('h1').textContent = c + (edit ? ' (editable)' : '');
+if(q.get('hit')){
+  lbl = document.createElement('label');
+  lbl.textContent = '--hit: ';
+  out = document.createElement('output');
+  out.textContent = '3';
+  lbl.appendChild(out);
+  lbl.appendChild(document.createTextNode('rem'));
+  rng = document.createElement('input');
+  rng.type = 'range'; rng.min = '1.5'; rng.max = '6'; rng.step = '.25'; rng.value = '3';
+  rng.oninput = function(){ out.textContent = rng.value; kit.say(rng.value + 'rem', 'hit') };
+  document.querySelector('main').appendChild(lbl);
+  document.querySelector('main').appendChild(rng);
+}
+if(edit){
+  inp = document.createElement('input');
+  inp.placeholder = 'Tap input or any text below to edit...';
+  document.querySelector('main').appendChild(inp);
+}
+for(i = 1; i <= n; i++){
+  p = document.createElement('p');
+  p.textContent = c + ' ' + i + ' / ' + n + ': Lorem ipsum dolor sit amet, consectetur adipiscing elit. Praesent vitae arcu sed justo porta feugiat.';
+  if(edit){ p.contentEditable = 'true' }
+  document.querySelector('main').appendChild(p);
+}
+}());
+</script>
+</body></html>

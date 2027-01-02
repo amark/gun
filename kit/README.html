@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>gun/kit</title>
+<script src="./web.js" dir="ltr" fix></script>
+<style>
+  main { padding: var(--gap); max-width: 44rem; margin: 0 auto; }
+  code, pre { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  pre { white-space: pre-wrap; background: color-mix(in srgb, var(--ink) 8%, transparent); padding: var(--gap); border-radius: var(--sap); }
+  ul.list { list-style: none; padding: 0; display: grid; gap: calc(var(--gap) / 2); }
+  ul.list li { padding: calc(var(--gap) / 4) 0; }
+  ul.list li code { padding: .1em .35em; border-radius: .3em; background: color-mix(in srgb, var(--ink) 8%, transparent); }
+  nav .pop { padding: calc(var(--gap) / 2) var(--gap); min-height: var(--hit); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+</style>
+</head><body><main>
+
+<header>
+  <h1>gun/kit</h1>
+  <p>One script tag auto-injects <code>web.css</code>, normalized mobile viewport meta (<code>viewport-fit=cover, interactive-widget=resizes-visual</code>), PWA/translucent chrome tags, and layered iframe composition + RPC. Works directly over <code>file://</code>.</p>
+  <pre>&lt;!doctype html&gt;&lt;meta charset="utf-8"&gt;&lt;script src="kit/web.js"&gt;&lt;/script&gt;</pre>
+  <nav class="bar">
+    <a class="pop" href="#mood">1. Mood</a>
+    <a class="pop" href="#aim">2. Aim</a>
+    <a class="pop" href="#part">3. Part</a>
+    <a class="pop" href="#skim">4. Skim</a>
+    <a class="pop" href="./try/skim/demo.html" target="_blank" style="--pop: var(--pop4)">Skim Demo</a>
+  </nav>
+</header>
+
+<section>
+  <h2>Zero-Boilerplate Setup &amp; Viewport Units</h2>
+  <p><code>&lt;meta charset="utf-8"&gt;</code> stays in HTML (browsers must see encoding in the first 1024 bytes). Everything else can live on the <code>&lt;script&gt;</code> tag:</p>
+  <ul class="list">
+    <li><b><code>dull</code></b> — Skip auto-injecting <code>web.css</code> (for custom stylesheets)</li>
+    <li><b><code>aim</code></b> — Auto-load <code>aim.css</code> + <code>aim.js</code> pointer/touch gestures</li>
+    <li><b><code>fix</code></b> — Auto-load <code>fix.js</code> thumb inspector &amp; multi-iframe console aggregator (triple-tap + hold or <code>Alt+Shift+F</code>)</li>
+    <li><b><code>dir="ltr|rtl|auto"</code></b> — Standard HTML reading direction; setting <code>dir</code> also opts out of KIT's default <code>safe center</code> viewport placement into top-start document flow</li>
+    <li><b><code>class="tight"</code></b> — Opt out of default <code>50lvh</code> thumb-reachable bottom scroll cushion (<code>--reach: 0px</code>)</li>
+    <li><b><code>class="skim"</code></b> — Opt any <code>&lt;ul&gt;</code>, <code>&lt;ol&gt;</code>, or <code>&lt;div&gt;</code> into a root-scrolled sticky-peek timeline (<code>--peek: var(--hit)</code>; auto full-bleed on top-level <code>body &gt; .skim</code>)</li>
+    <li><b><code>hue / mood / ash / size / hit</code></b> — Preset knobs on <code>&lt;html&gt;</code> before first paint (normalized <code>0..1</code> for <code>hue</code>, <code>mood</code>, <code>ash</code>), e.g. <code>mood=".95" hue=".78"</code></li>
+    <li><b><code>manifest / sw</code></b> — Register <code>manifest.json</code> and <code>sw.js</code> on HTTP/HTTPS (safely skipped on <code>file://</code>)</li>
+  </ul>
+  <p><b>Mobile viewport &amp; keyboard rules (zero layout jank):</b></p>
+  <ul class="list">
+    <li><b><code>100lvh</code> (default)</b> — Use for app shells &amp; full screens. Maximized viewport height; OS/browser bars sliding in/out never trigger layout recalc.</li>
+    <li><b><code>.dock</code> / <code>var(--key)</code></b> — Use for bottom-pinned HUDs, bars, &amp; keyboards. GPU-translates <code>calc(var(--key) * -1)</code> above the virtual keyboard with zero reflow.</li>
+    <li><b><code>100svh</code></b> — Use only when content must stay 100% visible while both top &amp; bottom browser chrome are open.</li>
+    <li><b>Avoid <code>100dvh</code></b> — Never use on layout containers: causes full-page reflow/jank whenever browser bars or keyboards toggle.</li>
+    <li><b><code>env(safe-area-inset-*)</code></b> — Applied by default on <code>body</code> and <code>.dock</code> for notch / home-indicator clearance.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Mood Knobs (Live Across All Iframes)</h2>
+  <div class="bar"><button type="button" id="tryfix" style="--pop: var(--pop4)">Open Fix Inspector / Cursor</button></div>
+  <label for="ksize">Size (--size: 0.5..2.0, --hit scales proportionally)</label><input type="range" id="ksize" min=".5" max="2" step=".05" value="1" data="size">
+  <label for="kmood">Mood (--mood: 0–.25 black→neon on white → .25–.50 light→dark neon [white pop] → .50–.75 light→dark neon [black pop] → .75–1 bright neon→white on black)</label><input type="range" id="kmood" min="0" max="1" step=".01" value=".2" data="mood">
+  <label for="khue">Hue (--hue: 0..1 full circle)</label><input type="range" id="khue" min="0" max="1" step=".01" value=".58" data="hue">
+  <label for="kash">Ash (--ash: 0 vivid → 1 desaturated)</label><input type="range" id="kash" min="0" max="1" step=".05" value="0" data="ash">
+  <div class="row">
+    <div><label for="kgap">Gap (--gap)</label><input type="range" id="kgap" min=".25" max="1.5" step=".05" value=".75" data="gap" unit="rem"></div>
+    <div><label for="ksap">Corner (--sap)</label><input type="range" id="ksap" min="0" max="1.5" step=".05" value=".75" data="sap" unit="rem"></div>
+  </div>
+</section>
+
+<section id="mood">
+  <h2>1. Mood, Layout &amp; Details Flip <small>(<a href="./try/mood/index.html" target="_blank">standalone</a>)</small></h2>
+  <iframe name="mood" lazy="./try/mood/index.html"></iframe>
+</section>
+
+<section id="aim">
+  <h2>2. Optional Gesture Module (<code>aim.css</code> + <code>aim.js</code>) <small>(<a href="./try/aim/index.html" target="_blank">standalone</a>)</small></h2>
+  <iframe name="aim" lazy="./try/aim/index.html"></iframe>
+</section>
+
+<section id="part">
+  <h2>3. Iframe Composition, <code>kit.fetch</code> &amp; <code>kit.bind</code> <small>(<a href="./try/part/index.html" target="_blank">standalone</a> · <a href="./try/part/echo.html" target="_blank">echo.html</a>)</small></h2>
+  <iframe name="part" lazy="./try/part/index.html"></iframe>
+</section>
+
+<section id="skim">
+  <h2>4. Skim List (<code>.skim</code>) <small>(<a href="./try/skim/index.html" target="_blank">standalone</a> · <a href="./try/skim/demo.html" target="_blank">rainbow demo</a>)</small></h2>
+  <iframe name="skim" lazy="./try/skim/index.html"></iframe>
+</section>
+
+<section>
+  <h2>5. Future WebGL / GPU Layout Engine Notes (THE SecureRender TOY)</h2>
+  <p><code>gun/kit</code> keeps regular HTML/CSS DOM as a wide-compatibility, zero-build, <code>file://</code>-safe baseline so apps and sub-components can later swap into a WebGL/GPU engine such as <a href="https://marknadal.com/random/toy">THE SecureRender TOY</a> (see also <code>../book/book.md</code> Layer 6).</p>
+  <p>CSS Wrapped 2026 &amp; GPU case studies to review when targeting the GPU layout engine:</p>
+  <ul class="list">
+    <li><b><code>100lvh</code> + <code>--kb</code></b> — Maximized viewport base + compositor-only bottom dock shift (no layout recalc on mobile bars or keyboards).</li>
+    <li><b><code>frame-sizing</code></b> — Experimental native iframe intrinsic sizing; replace <code>ResizeObserver</code> once mobile WebKit/Gecko match Chrome, or compute directly from GPU layout bounds.</li>
+    <li><b><code>scroll-state</code> / timelines</b> — Scroll-triggered &amp; scroll-range choreography belong natively in shader/GPU scroll uniforms rather than Chrome-only DOM triggers.</li>
+    <li><b><code>text-fit</code> &amp; SDF shapes</b> — Atlas/SDF glyph scaling &amp; smooth rounded/superellipse corner shaders replace patchy DOM <code>text-fit</code> &amp; CSS <code>corner-shape</code> across mobile OSes.</li>
+    <li><b><code>contrast-color</code> / <code>alpha</code></b> — Dynamic per-surface readability (mirroring KIT's <code>oklch</code> / <code>color-mix</code> mood recipes) and <code>flex-wrap: balance</code> button grids in COP/TOY UI.</li>
+  </ul>
+</section>
+
+</main>
+<script>
+document.querySelectorAll('input[data]').forEach(function(el){
+  el.oninput = function(){ document.documentElement.style.setProperty('--' + el.getAttribute('data'), el.value + (el.getAttribute('unit') || '')) };
+});
+document.getElementById('tryfix').onclick = function(){ if(window.Fix){ Fix.open() } };
+</script>
+</body></html>

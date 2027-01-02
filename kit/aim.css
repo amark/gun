@@ -1,0 +1,49 @@
+/* gun/kit/aim.css: optional gesture/motion module for .pop elements (standalone or layered over kit/web.css). */
+@layer kit, kit.aim;
+@layer kit.aim {
+.pop { --time: 1s; --hit: 2em; --zip: 3; --bias: 1; --squeeze: .08; --lift: .35em;
+  --s0: 1; --pow: 0; --zx: 0; --zy: 0; --adx: 0; --ady: 0;
+  position: relative; touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  transition: background-color calc(var(--time) * .3), color calc(var(--time) * .3), box-shadow calc(var(--time) * .3); }
+.pop.aim-press, .pop.aim-zip, .pop.aim-hop, .pop.aim-tap { transform: none; }
+.pop::after { content: ''; position: absolute; inset: -.0625rem; border-radius: inherit; border: .12em solid var(--pop); opacity: 0; pointer-events: none; }
+
+/* hold: smooth ease-out squeeze to --time, then subtle ready pulse until release */
+.pop.aim-press { animation: aim-squeeze var(--time) cubic-bezier(.33, 1, .68, 1) forwards, aim-ready calc(var(--time) * .6) ease-in-out var(--time) infinite; }
+@keyframes aim-squeeze { to { scale: calc(1 - var(--squeeze)); } }
+@keyframes aim-ready {
+  0%, 100% { scale: calc(1 - var(--squeeze)); box-shadow: 0 0 .45em color-mix(in srgb, var(--pop) 55%, transparent); }
+  50% { scale: calc(1 - var(--squeeze) * .65); box-shadow: 0 0 .9em color-mix(in srgb, var(--pop) 80%, transparent); } }
+
+/* release: subtle juicy elastic settle scaled by --pow, starting at --s0; sit adds crisp halo */
+.pop.aim-hop { z-index: 1; animation: aim-hop-s calc(var(--time) * .55) linear both, aim-hop-y calc(var(--time) * .55) both; }
+.pop.aim-hop::after { animation: aim-ring calc(var(--time) * .55) cubic-bezier(.2, .8, .3, 1) both; }
+.pop.aim-hop.aim-sit { animation: aim-hop-s calc(var(--time) * .6) linear both, aim-hop-y calc(var(--time) * .6) both,
+  aim-flash calc(var(--time) * .65) ease-out both; }
+@keyframes aim-hop-s {
+  0% { scale: var(--s0); }
+  38% { scale: calc(1 + .08 * var(--pow)); }
+  70% { scale: calc(1 - .025 * var(--pow)); }
+  100% { scale: 1; } }
+@keyframes aim-hop-y {
+  0% { translate: 0 0; animation-timing-function: cubic-bezier(.2, .8, .35, 1); }
+  38% { translate: 0 calc(var(--lift) * -1 * var(--pow)); animation-timing-function: cubic-bezier(.55, 0, .75, .4); }
+  78%, 100% { translate: 0 0; } }
+@keyframes aim-ring { 0% { opacity: .65; scale: 1; } 100% { opacity: 0; scale: calc(1.08 + .28 * var(--pow)); } }
+@keyframes aim-flash { 0% { box-shadow: 0 0 0 0 var(--pop); } 30% { box-shadow: 0 0 1em .18em color-mix(in srgb, var(--pop) 65%, transparent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+
+/* tap */
+.pop.aim-tap { animation: aim-tap calc(var(--time) * .32) cubic-bezier(.22, 1, .36, 1); }
+@keyframes aim-tap { 0% { scale: .92; } 45% { scale: 1; } 72% { scale: .96; } 100% { scale: 1; } }
+
+/* zip / snap / fly / return */
+.pop.aim-zip { z-index: 1; translate: calc(var(--adx) * 1px) calc(var(--ady) * 1px); rotate: calc(var(--adx) * .05deg); scale: .97; }
+.pop.aim-snap { transition: translate calc(var(--time) * .3) cubic-bezier(.3, 1.4, .5, 1), rotate calc(var(--time) * .3) cubic-bezier(.3, 1.4, .5, 1), scale calc(var(--time) * .3); }
+.pop.aim-fly { z-index: 1; animation: aim-fly calc(var(--time) * .45) cubic-bezier(.4, 0, 1, .6) forwards; }
+.pop.aim-back { animation: aim-back calc(var(--time) * .45) cubic-bezier(.22, 1, .36, 1) both; }
+@keyframes aim-fly {
+  from { translate: calc(var(--adx) * 1px) calc(var(--ady) * 1px); rotate: calc(var(--adx) * .05deg); }
+  to { translate: calc(var(--adx) * 1px + var(--zx) * 100vw) calc(var(--ady) * 1px + var(--zy) * 100vh); rotate: calc((var(--zx) + var(--zy)) * 220deg); opacity: 0; } }
+@keyframes aim-back { from { scale: .6; opacity: 0; } to { scale: 1; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pop.aim-hop, .pop.aim-fly { --lift: 0em; } }
+}

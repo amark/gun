@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<script src="../../web.js"></script>
+<style>
+  code, pre { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  pre { white-space: pre-wrap; background: color-mix(in srgb, var(--ink) 8%, transparent); padding: var(--gap); border-radius: var(--sap); }
+  .demo { padding: var(--gap); border: .0625rem dashed currentColor; border-radius: var(--sap); }
+  ul.list { list-style: none; padding: 0; display: grid; gap: calc(var(--gap) / 2); }
+  ul.list li { padding: calc(var(--gap) / 4) 0; }
+  ul.list li code { padding: .1em .35em; border-radius: .3em; background: color-mix(in srgb, var(--ink) 8%, transparent); }
+</style>
+</head><body>
+
+<section>
+  <h2>Knobs</h2>
+  <p>Set CSS variables on <code>&lt;html&gt;</code> (or any element to scope them). <code>kit.vars</code> inherits them automatically into nested iframes:</p>
+  <ul class="list">
+    <li><b><code>--hue</code></b> — <code>0..1</code> turn; rotated pops <code>--pop1</code>…<code>--pop9</code> step +40° around the wheel</li>
+    <li><b><code>--mood</code></b> — <code>0..1</code> in 4×25% bands: <code>0–.25</code> light (black→neon pop on white), <code>.25–.50</code> neon (light→dark neon, white pop), <code>.50–.75</code> neon0 (light→dark neon, black pop), <code>.75–1</code> dark (bright neon→white pop on black)</li>
+    <li><b><code>--ash</code></b> — <code>0..1</code> desaturation (<code>0</code> vivid color → <code>1</code> full ash/gray)</li>
+    <li><b><code>--size</code> / <code>--hit</code></b> — text scale; <code>--hit</code> scales from <code>2.75rem</code> to <code>8rem</code> with <code>--size</code></li>
+    <li><b><code>--gap</code> / <code>--sap</code></b> — spacing and corner radius</li>
+    <li><b><code>--pop</code></b> — per-element accent (<code>style="--pop: var(--pop4)"</code>); defaults to <code>--ink</code> with alpha + <code>--blur</code> frosted glass, no extra <code>--dim</code> var needed</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Plain Text Default</h2>
+  <p>Text uses the mood's <code>--ink</code> and wraps anywhere, so a long path like /src/components/some/deeply/nested/folder/VeryLongFileNameComponent.tsx never spills.</p>
+  <pre>&lt;p&gt;Any text…&lt;/p&gt;</pre>
+</section>
+
+<section>
+  <h2>Full-Width Controls (No Class)</h2>
+  <p><code>button input select textarea</code> are pops: they fill their line, meet <code>--hit</code> height, wrap text, and stack one <code>--gap</code> apart.</p>
+  <div class="demo">
+    <button type="button">clone</button>
+    <input placeholder="https://github.com/user/repo">
+    <button type="button" style="--pop: var(--pop8)">+ New changes with a long label that wraps cleanly</button>
+  </div>
+</section>
+
+<section>
+  <h2>Equal Columns: <code>class="row"</code></h2>
+  <p>Detects 2, 3, or 4 children and stacks all columns once any column falls below ~5 letters (turn Size up above to test).</p>
+  <div class="demo">
+    <div class="row"><button type="button" style="--pop: var(--pop1)">fetch</button><button type="button" style="--pop: var(--pop2)">pull</button></div>
+    <div class="row"><button type="button">--get</button><button type="button">set</button><button type="button">Unset</button></div>
+  </div>
+</section>
+
+<section>
+  <h2>One Line Bar: <code>class="bar"</code></h2>
+  <p>Controls keep their natural width; text and fields stretch, wrap inside their slot, and drop onto their own line before narrowing under ~5 letters.</p>
+  <div class="demo">
+    <div class="bar"><input type="checkbox" checked><span>src/components/some/deeply/nested/folder/VeryLongFileNameComponent.tsx</span><button type="button" style="width: var(--hit)">▾</button></div>
+    <div class="bar"><input type="checkbox"><label>Show debug info</label></div>
+    <div class="bar"><input type="checkbox"><span>README.md</span><button type="button" style="--pop: var(--pop5)">restore</button><button type="button" style="--pop: var(--pop8)">Save</button></div>
+  </div>
+</section>
+
+<section>
+  <h2><code>class="pop"</code> &amp; Overlay Select</h2>
+  <p>Put <code>&lt;select&gt;</code> inside a <code>.pop</code>: its own label wraps freely while the native picker opens on tap.</p>
+  <div class="demo">
+    <span class="pop" style="--pop: var(--pop9)">🖥️ ssh server with a long name<select><option>one</option><option>two</option></select></span>
+  </div>
+</section>
+
+<section>
+  <h2>Inline <code>&lt;details&gt;</code> (Flip + Tray)</h2>
+  <p>A <code>&lt;summary&gt;</code> acts as a button. Two labels (<code>&lt;span&gt;</code> + <code>&lt;span class="open"&gt;</code>) flip like a card, and <code>kit.flip()</code> slides the tray smoothly.</p>
+  <div class="demo">
+    <details><summary style="--pop: var(--pop3)"><span>clone</span><span class="open">close</span></summary>
+      <div class="row"><button type="button" style="--pop: var(--pop6)">📂 local</button><button type="button" style="--pop: var(--pop9)">🖥️ ssh</button></div>
+      <input placeholder="https://github.com/user/repo">
+      <details><summary>more</summary><p>Nested details: same width, no extra step in.</p></details>
+    </details>
+  </div>
+</section>
+
+<section>
+  <h2>Edge-Clip &amp; Animation Stress Tests</h2>
+  <p>Tests whether <code>overflow: clip</code> + <code>display: flow-root</code> clips glows, scale/slide transforms, or expanding/shrinking trays at container or iframe edges (try in <code>dark</code> mood <code>0.95</code>).</p>
+  <div class="row">
+    <button type="button" class="pulse" style="--pop: var(--pop2); box-shadow: 0 0 1.25rem var(--pop)">Edge glow + pulse</button>
+    <button type="button" id="slideBtn" style="--pop: var(--pop6); transition: transform var(--time) ease">Slide / scale test</button>
+  </div>
+  <details><summary style="--pop: var(--pop7)"><span>Expand / shrink at bottom edge</span><span class="open">shrink</span></summary>
+    <div class="row">
+      <button type="button" style="--pop: var(--pop1); box-shadow: 0 0 1rem var(--pop)">Bottom glow A</button>
+      <button type="button" style="--pop: var(--pop4); box-shadow: 0 0 1rem var(--pop)">Bottom glow B</button>
+    </div>
+    <p>Opening and closing this tray at the bottom of the iframe tests <code>ResizeObserver</code> + <code>::details-content</code> without sub-scrollbars or shadow clipping.</p>
+  </details>
+</section>
+<script>
+document.getElementById('slideBtn').onclick = function(){
+  this.style.transform = this.dataset.on ? '' : 'translateX(1.25rem) scale(1.08)';
+  this.dataset.on = this.dataset.on ? '' : '1';
+};
+</script>
+
+</body></html>

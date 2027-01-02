@@ -1,10 +1,12 @@
 html, body {
 	margin: 0;
 	padding: 0;
+  min-height: 100vh;
 	position: relative;
   line-height: 1.5;
   font-size: 18pt;
   f-ont-size: max(18pt, 2?vw);
+  overscroll-behavior-y: contain;
 }
 
 div, ul, ol, li, p, span, form, button, input, textarea, img {
@@ -341,12 +343,12 @@ p + p {
 }
 
 .visually-hidden {
-    border: 0;
-    clip: rect(1px, 1px, 1px, 1px);
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    padding: 0;
-    position: absolute;
-    width: 1px;
+  border: 0;
+  clip: rect(1px, 1px, 1px, 1px);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  width: 1px;
 }

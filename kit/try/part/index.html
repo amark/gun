@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<script src="../../web.js"></script>
+<style>
+  code, pre { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  pre { white-space: pre-wrap; background: color-mix(in srgb, var(--ink) 8%, transparent); padding: var(--gap); border-radius: var(--sap); }
+</style>
+</head><body>
+
+<p>Components are isolated HTML documents composed through <code>&lt;iframe lazy&gt;</code>, <code>kit.fetch(target, body)</code>, <code>kit.createServer(fn)</code>, <code>kit.bind(doc, data)</code>, and bubbling <code>kit.say</code> / <code>kit.ear</code> events — all working over <code>file://</code> and HTTP.</p>
+
+<form action="./echo.html" method="post" target="echo">
+  <div class="row">
+    <input name="who" value="KIT" placeholder="Name">
+    <input name="msg" value="Works on file:// too" placeholder="Message">
+  </div>
+  <button type="submit" style="--pop: var(--pop4)">POST Form -&gt; target="echo"</button>
+</form>
+
+<div class="row">
+  <button type="button" id="ping" style="--pop: var(--pop6)">kit.fetch('echo', ...)</button>
+  <button type="button" id="say" style="--pop: var(--pop8)">kit.say('ping', 'demo')</button>
+</div>
+
+<iframe name="echo" lazy="./echo.html"></iframe>
+<pre id="out">Click a button above to test cross-iframe RPC / events.</pre>
+
+<script>
+;(function(){
+var D = document, out = D.getElementById('out');
+D.getElementById('ping').onclick = function(){
+  out.textContent = 'sending kit.fetch...';
+  kit.fetch('./echo.html', {who: 'Neon', msg: 'RPC from kit.fetch'}, 'echo').then(function(res){
+    out.textContent = 'kit.fetch reply: ' + JSON.stringify(res);
+  }).catch(function(err){ out.textContent = 'err: ' + err.message });
+};
+kit.ear('demo', function(e){
+  out.textContent = 'kit.ear("demo") heard: ' + JSON.stringify(e.detail);
+});
+D.getElementById('say').onclick = function(){ kit.say({at: Date.now()}, 'demo') };
+}());
+</script>
+</body></html>

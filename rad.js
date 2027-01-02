@@ -3,7 +3,7 @@
 	var sT = setTimeout, Book = sT.Book || require('gun/src/book'), RAD = sT.RAD || (sT.RAD = function(opt){
 		opt = opt || {};
 		opt.file = String(opt.file || 'radata');
-		var log = opt.log || console.log
+		var log = opt.log || console.log;
 
 		var has = (sT.RAD.has || (sT.RAD.has = {}))[opt.file];
 		if(has){ return has } // TODO: BUG? Not reuses same instance?

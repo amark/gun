@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<script src="../../web.js"></script>
+<style>
+  .card { padding: var(--gap); border: .0625rem solid color-mix(in srgb, var(--ink) 25%, transparent); border-radius: var(--sap); }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+</style>
+</head><body>
+<div class="card">
+  <p><b>Child component</b> (<code>echo.html</code>) bound via <code>kit.bind(document, req.body)</code>:</p>
+  <p>Hello <b name="who">World</b>! &nbsp; Message: <span name="msg">Waiting for request…</span> &nbsp; (count: <span name="n">0</span>)</p>
+</div>
+<script>
+var count = 0;
+kit.createServer(function(req, res){
+  count += 1;
+  var data = Object.assign({who: 'World', msg: 'Updated via kit.fetch', n: count}, req.body || {});
+  data.n = count;
+  res.send(kit.bind(document, data));
+});
+</script>
+</body></html>

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<script src="../../web.js" aim></script>
+<style>
+  code, pre, output { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  pre { white-space: pre-wrap; background: color-mix(in srgb, var(--ink) 8%, transparent); padding: var(--gap); border-radius: var(--sap); min-height: 7em; }
+  .stage { display: grid; justify-items: center; align-content: center; gap: calc(var(--gap) * 2); padding: calc(var(--gap) * 2.5) 0; }
+  .stage .pop { width: auto; min-width: 10em; font-size: 1.35em; }
+  .sky { display: inline-block; font-size: 1.8em; rotate: calc(var(--ar, 0) * -1deg); }
+  /* Self-contained playful/cartoon override example (not the subtle default) */
+  .pop.wild { --squeeze: .18; --lift: 4em; }
+  .pop.wild.aim-press { animation: aim-squeeze var(--time) cubic-bezier(.33, 1, .68, 1) forwards, wild-angry calc(var(--time) * .07) linear var(--time) infinite; }
+  .pop.wild.aim-hop { animation: wild-hop-s calc(var(--time) * 1.5) linear both, wild-hop-y calc(var(--time) * 1.5) both; }
+  .pop.wild.aim-hop.aim-sit { animation: wild-hop-s calc(var(--time) * 1.5) linear both, wild-hop-y calc(var(--time) * 1.5) both, wild-spin calc(var(--time) * .85) cubic-bezier(.3, .7, .4, 1) both, wild-flash calc(var(--time) * 1.2) ease-out both; }
+  @keyframes wild-angry { 0%, 100% { translate: 0 0; rotate: 0deg; box-shadow: 0 0 .5em hsl(0 95% 55% / .6); } 25% { translate: -.12em .05em; rotate: -3deg; } 50% { translate: .1em -.07em; rotate: 2.5deg; box-shadow: 0 0 .9em hsl(0 95% 55% / .9); } 75% { translate: -.05em -.1em; rotate: -1.5deg; } }
+  @keyframes wild-hop-s { 0% { scale: var(--s0); } 8% { scale: calc(1 + .35 * var(--pow)) calc(1 + 1 * var(--pow)); } 30% { scale: calc(1 + .8 * var(--pow)); } 55% { scale: calc(1 + .5 * var(--pow)) calc(1 - .35 * var(--pow)); } 66% { scale: calc(1 - .1 * var(--pow)) calc(1 + .25 * var(--pow)); } 76% { scale: calc(1 + .12 * var(--pow)) calc(1 - .08 * var(--pow)); } 86% { scale: calc(1 - .03 * var(--pow)) calc(1 + .04 * var(--pow)); } 100% { scale: 1; } }
+  @keyframes wild-hop-y { 0% { translate: 0 0; animation-timing-function: cubic-bezier(.2, .7, .4, 1); } 30% { translate: 0 calc(var(--lift) * -1 * var(--pow)); animation-timing-function: cubic-bezier(.6, 0, .8, .3); } 55% { translate: 0 0; animation-timing-function: cubic-bezier(.2, .7, .4, 1); } 64% { translate: 0 calc(var(--lift) * -.15 * var(--pow)); animation-timing-function: cubic-bezier(.6, 0, .8, .3); } 72% { translate: 0 0; animation-timing-function: cubic-bezier(.2, .7, .4, 1); } 78% { translate: 0 calc(var(--lift) * -.04 * var(--pow)); animation-timing-function: cubic-bezier(.6, 0, .8, .3); } 84%, 100% { translate: 0 0; } }
+  @keyframes wild-spin { 0% { rotate: 0deg; } 100% { rotate: 360deg; } }
+  @keyframes wild-flash { 0% { box-shadow: 0 0 0 0 var(--pop); } 25% { box-shadow: 0 0 2em .6em var(--pop); } 100% { box-shadow: 0 0 0 0 transparent; } }
+</style>
+</head><body>
+
+<p>Optional <code>aim.css</code> + <code>aim.js</code> module: tap (quick), hop (hold 0.5–1× <code>--time</code>), sit (hold past <code>--time</code>), or zip (flick sideways; vertical drags scroll). Works standalone or inside KIT.</p>
+
+<div class="stage">
+  <button type="button" class="pop">hello world (default)</button>
+  <button type="button" class="pop" style="--pop: var(--pop5)">two (multi-touch x2)</button>
+  <button type="button" class="pop wild" style="--pop: var(--pop3)">wild cartoon override</button>
+</div>
+
+<p id="log">Ready — press a pop above.</p>
+<pre id="out"></pre>
+
+<section>
+  <h3>Haptics &amp; Gyro</h3>
+  <div class="bar"><input type="checkbox" id="hbuild" checked><label for="hbuild">build pulses</label></div>
+  <div class="bar"><input type="checkbox" id="hangry" checked><label for="hangry">angry buzz</label></div>
+  <div class="bar"><input type="checkbox" id="hpop" checked><label for="hpop">pop burst</label></div>
+  <div class="bar"><input type="checkbox" id="htaps"><label for="htaps">tap / zip / snap tick</label></div>
+  <div class="bar"><input type="checkbox" id="hios"><label for="hios">iOS switch tick</label></div>
+  <div class="bar"><span class="sky">↑</span><span>sky: <output id="ar">0</output>°</span><button type="button" id="gyro" style="--pop: var(--pop3)">gyro</button></div>
+</section>
+
+<section>
+  <h3>Edge-Clip &amp; Zip/Lift Stress</h3>
+  <p>Press, hold, or zip these edge-adjacent pops to check whether <code>aim</code> scale/lift/glow clips at the iframe boundary.</p>
+  <div class="row">
+    <button type="button" class="pop" style="--pop: var(--pop2)">Edge zip L</button>
+    <button type="button" class="pop" style="--pop: var(--pop7)">Edge zip R</button>
+  </div>
+</section>
+
+<details><summary><span>Customize aim vars</span><span class="open">hide vars</span></summary>
+  <label for="ctime">--time <output>1</output>s</label><input type="range" id="ctime" min=".2" max="3" step=".1" value="1" data="time" unit="s">
+  <label for="chit">--hit <output>2</output>em</label><input type="range" id="chit" min=".5" max="6" step=".25" value="2" data="hit" unit="em">
+  <label for="czip">--zip <output>3</output></label><input type="range" id="czip" min=".5" max="8" step=".25" value="3" data="zip" unit="">
+  <label for="cbias">--bias <output>1</output></label><input type="range" id="cbias" min="0" max="3" step=".25" value="1" data="bias" unit="">
+  <label for="csqueeze">--squeeze <output>.18</output></label><input type="range" id="csqueeze" min="0" max=".5" step=".02" value=".18" data="squeeze" unit="">
+  <label for="clift">--lift <output>4</output>em</label><input type="range" id="clift" min="0" max="12" step=".5" value="4" data="lift" unit="em">
+</details>
+
+<script>
+window.addEventListener('DOMContentLoaded', function start(){
+  if(!window.aim){ return setTimeout(start, 10) }
+  var D = document, out = D.getElementById('out'), log = D.getElementById('log'), ar = D.getElementById('ar');
+  function f(v){ return (Math.round(v * 10) / 10).toString() }
+  function show(){
+    var t = '', j, s;
+    for(j = 0; j < 2; j++){
+      s = j ? '2' : '';
+      t += (s || '1') + (aim['id' + s] != null ? ' down' : ' up  ') + '  x' + s + ' ' + f(aim['x' + s]) + '  y' + s + ' ' + f(aim['y' + s]) +
+        '  l ' + f(aim['l' + s]) + '  w ' + aim['w' + s].toFixed(2) + '  b ' + aim['b' + s].toFixed(2) + '\n';
+    }
+    out.textContent = t + 'n=' + aim.n + '  r=' + f(aim.r) + '  go=' + (aim.go || '-') + (aim.dir ? ' ' + aim.dir : '');
+    ar.textContent = Math.round(aim.r);
+  }
+  aim.onframe = show;
+  ['tap', 'hop', 'sit', 'zip', 'snap', 'cancel'].forEach(function(ev){
+    D.addEventListener(ev, function(e){
+      var d = e.detail || {};
+      log.textContent = ev + (d.dir ? '-' + d.dir : '') + '  W=' + (d.w || 0).toFixed(2) + '  D=' + (d.d || 0).toFixed(2) + '  k=' + (d.k || 1).toFixed(2) + '  pow=' + (d.pow || 0).toFixed(2);
+      show();
+    });
+  });
+  [['hbuild', 'build'], ['hangry', 'angry'], ['hpop', 'pop'], ['htaps', 'taps'], ['hios', 'ios']].forEach(function(pair){
+    D.getElementById(pair[0]).onchange = function(){ aim.opt[pair[1]] = this.checked ? 1 : 0 };
+  });
+  D.getElementById('gyro').onclick = function(){ var btn = this; aim.gyro().then(function(m){ btn.textContent = m }) };
+  D.querySelectorAll('input[data]').forEach(function(el){
+    el.oninput = function(){
+      var o = el.previousElementSibling && el.previousElementSibling.querySelector('output');
+      if(o){ o.textContent = el.value }
+      D.querySelectorAll('.pop').forEach(function(p){ p.style.setProperty('--' + el.getAttribute('data'), el.value + el.getAttribute('unit')) });
+    };
+  });
+  show();
+});
+</script>
+</body></html>

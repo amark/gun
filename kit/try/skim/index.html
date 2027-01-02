@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<script src="../../web.js"></script>
+<style>
+  code, pre { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  pre { white-space: pre-wrap; background: color-mix(in srgb, var(--ink) 8%, transparent); padding: var(--gap); border-radius: var(--sap); }
+  ul.list { list-style: none; padding: 0; display: grid; gap: calc(var(--gap) / 2); }
+  ul.list li { padding: calc(var(--gap) / 4) 0; }
+  ul.list li code { padding: .1em .35em; border-radius: .3em; background: color-mix(in srgb, var(--ink) 8%, transparent); }
+  .pop { display: inline-flex; text-decoration: none; align-items: center; justify-content: center; min-height: var(--hit); padding: calc(var(--gap) / 2) var(--gap); }
+</style>
+</head><body>
+
+<p><code>.skim</code> turns a vertical list of cards (KIT <code>&lt;iframe&gt;</code> components or inline elements) into one continuous root-scrolled timeline: short cards sit inline, and when a single card fills the viewport, peeks tuck away during scroll (and while the keyboard or desktop text editing is active) and reveal only in the last scroll direction as momentum slows to a stop.</p>
+
+<div class="bar">
+  <a class="pop" href="./demo.html" target="_blank" style="--pop: var(--pop4)">Open Full-Screen Rainbow Demo (Zero App JS)</a>
+</div>
+<p><small>Opens full-screen because <code>.skim</code> uses the root document scroller so mobile browser bars collapse and the top status bar tints to the active top card.</small></p>
+
+<section>
+  <h3>How to Use</h3>
+  <p>Put <code>class="skim"</code> on the parent container (<code>&lt;ul&gt;</code>, <code>&lt;ol&gt;</code>, or <code>&lt;div&gt;</code>). No per-card markup or JS setup is needed:</p>
+  <pre>&lt;script src="kit/web.js" dir="ltr" class="tight"&gt;&lt;/script&gt;
+&lt;ul class="skim"&gt;
+  &lt;li&gt;&lt;iframe src="./card.html?c=red&amp;n=40"&gt;&lt;/iframe&gt;&lt;/li&gt;
+  &lt;li&gt;&lt;iframe src="./card.html?c=orange&amp;n=2"&gt;&lt;/iframe&gt;&lt;/li&gt;
+  &lt;li&gt;&lt;iframe src="./card.html?c=yellow&amp;n=40"&gt;&lt;/iframe&gt;&lt;/li&gt;
+&lt;/ul&gt;</pre>
+  <p>Works with bare <code>&lt;iframe&gt;</code> children (auto-wrapped in <code>&lt;div&gt;</code>), inline elements (<code>&lt;section&gt;</code>, <code>&lt;li&gt;</code>), and cards appended dynamically (observed via <code>MutationObserver</code>). Direct-child <code>.skim</code> containers automatically clear <code>body</code> padding (<code>body:has(&gt; .skim)</code>) for edge-to-edge scrolling; override peek height anytime with <code>--peek</code> (default <code>var(--hit)</code>).</p>
+</section>
+
+<section>
+  <h3>How It Works</h3>
+  <ul class="list">
+    <li><b>One root scroller</b> — Cards are never nested scrollers; <code>.skim.on &gt; *</code> sets <code>position: sticky</code> with <code>top</code> &amp; <code>bottom: min(0px, calc(var(--peek) - var(--h, 0px)))</code> so a tall card's bottom <code>--peek</code> stays at top and its top <code>--peek</code> waits at bottom.</li>
+    <li><b>Directional reveal on deceleration</b> — Peeks stay tucked whenever multiple items share the viewport, while dragging/scrolling, or while the keyboard / desktop text input is active. When a single card fills the viewport, JS reveals only the peek in the last scroll direction via <code>translate</code> and dynamic <code>z-index</code> (<code>3</code> for active peeks, <code>1</code> in-flow, <code>0</code> off-screen) as scroll momentum slows to a stop.</li>
+    <li><b>Clean peek hold</b> — Holding a visible peek keeps it open without curling or mutating neighboring cards' scroll positions; all cards remain at their natural full height. Vertical edge fades are opt-in via <code>.wane</code> (<code>class="skim wane"</code>).</li>
+    <li><b>Auto-resizer integration</b> — Listens to KIT's bubbling <code>style</code> events on the <code>.skim</code> container (without calling <code>preventDefault()</code>) so <code>kit/web.js</code> continues auto-sizing dynamic/streaming iframes via <code>ResizeObserver</code>.</li>
+    <li><b>Status bar tinting &amp; fallback</b> — When top-level, updates <code>.skimcap</code>, root background, and <code>meta[name="theme-color"]</code> to the topmost visible card. If JS is disabled, <code>.skim</code> lacks <code>.on</code> and falls back to a normal scrollable list.</li>
+  </ul>
+</section>
+
+</body></html>
