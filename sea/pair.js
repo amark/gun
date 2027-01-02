@@ -46,19 +46,21 @@
       // Next: ECDH keys for encryption/decryption...
 
       try{
-      var dh = await ecdhSubtle.generateKey(dhec? {name: 'ECDH', namedCurve: dhc} : {name: dhc}, true, ['deriveKey'])
-      .then(async (keys) => {
-        // privateKey scope doesn't leak out from here!
+      var mkDh = async function(c, isEc){
+        var subDh = isEc ? (shim.ossl || shim.subtle) : S.native;
+        var keys = await subDh.generateKey(isEc? {name: 'ECDH', namedCurve: c} : {name: c}, true, ['deriveKey']);
         var key = {};
-        key.epriv = (await ecdhSubtle.exportKey('jwk', keys.privateKey)).d;
-        var pub = await ecdhSubtle.exportKey('jwk', keys.publicKey);
-        //const epub = Buff.from([ ex, ey ].join(':')).toString('base64') // old
-        key.epub = (dhec && 'P-256' === dhc ? '' : dhc+'.')+pub.x+(pub.y? '.'+pub.y : ''); // new
-        // ex and ey are already base64
-        // epub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
-        // but split on a non-base64 letter.
+        key.epriv = (await subDh.exportKey('jwk', keys.privateKey)).d;
+        var pub = await subDh.exportKey('jwk', keys.publicKey);
+        key.epub = (isEc && 'P-256' === c ? '' : c+'.')+pub.x+(pub.y? '.'+pub.y : '');
         return key;
-      })
+      };
+      var dh;
+      try{ dh = await mkDh(dhc, dhec) }
+      catch(e1){
+        if(!dhec){ dh = await mkDh(S.curve, true) } // fallback to P-384 ECDH if runtime has Ed25519 without X25519 (older Safari/Android)
+        else { throw e1 }
+      }
       }catch(e){
         if(SEA.window){ throw e }
         if(e == 'Error: ECDH is not a supported algorithm'){ console.log('Ignoring ECDH...') }

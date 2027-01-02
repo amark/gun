@@ -2,20 +2,22 @@
 
     // Post-Quantum Hybrid Encryption (Phase 1) for SEA:
     // ML-KEM-768 + ECDH P-256 -> SHA-256 KDF -> AES-256-GCM with AAD-bound version & metadata.
-    var SEA = require('./sea');
+    var SEA = require('./sea'), shim = require('./shim');
     if(!SEA || SEA.pq){ module.exports = SEA && SEA.pq; return }
 
     var nodeCrypto = null;
-    if(typeof require === 'function' && 'undefined' === typeof window){
-      try{ nodeCrypto = require('crypto'); }catch(e){}
+    if('undefined' === typeof window){
+      try{ nodeCrypto = require('crypto', 1); }catch(e){}
     }
 
     var subtle = (nodeCrypto && nodeCrypto.webcrypto && nodeCrypto.webcrypto.subtle)
       || (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle)
-      || (SEA.window && SEA.window.crypto && SEA.window.crypto.subtle);
+      || (SEA.window && SEA.window.crypto && SEA.window.crypto.subtle)
+      || shim.subtle;
 
-    var TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : new (require('util').TextEncoder)();
-    var TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8') : new (require('util').TextDecoder)('utf-8');
+    var TE, TD;
+    try{ TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : (shim.TextEncoder ? new shim.TextEncoder() : null); }catch(e){}
+    try{ TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8') : (shim.TextDecoder ? new shim.TextDecoder('utf-8') : null); }catch(e){}
     var has = Object.prototype.hasOwnProperty, customProvider = null, u;
     function own(o, k){ var v; return (o && 'object' === typeof o && u !== (v = o[k]) && has.call(o, k)) ? v : u }
 
