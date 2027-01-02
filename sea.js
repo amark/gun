@@ -413,19 +413,21 @@
       // Next: ECDH keys for encryption/decryption...
 
       try{
-      var dh = await ecdhSubtle.generateKey(dhec? {name: 'ECDH', namedCurve: dhc} : {name: dhc}, true, ['deriveKey'])
-      .then(async (keys) => {
-        // privateKey scope doesn't leak out from here!
+      var mkDh = async function(c, isEc){
+        var subDh = isEc ? (shim.ossl || shim.subtle) : S.native;
+        var keys = await subDh.generateKey(isEc? {name: 'ECDH', namedCurve: c} : {name: c}, true, ['deriveKey']);
         var key = {};
-        key.epriv = (await ecdhSubtle.exportKey('jwk', keys.privateKey)).d;
-        var pub = await ecdhSubtle.exportKey('jwk', keys.publicKey);
-        //const epub = Buff.from([ ex, ey ].join(':')).toString('base64') // old
-        key.epub = (dhec && 'P-256' === dhc ? '' : dhc+'.')+pub.x+(pub.y? '.'+pub.y : ''); // new
-        // ex and ey are already base64
-        // epub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
-        // but split on a non-base64 letter.
+        key.epriv = (await subDh.exportKey('jwk', keys.privateKey)).d;
+        var pub = await subDh.exportKey('jwk', keys.publicKey);
+        key.epub = (isEc && 'P-256' === c ? '' : c+'.')+pub.x+(pub.y? '.'+pub.y : '');
         return key;
-      })
+      };
+      var dh;
+      try{ dh = await mkDh(dhc, dhec) }
+      catch(e1){
+        if(!dhec){ dh = await mkDh(S.curve, true) } // fallback to P-384 ECDH if runtime has Ed25519 without X25519 (older Safari/Android)
+        else { throw e1 }
+      }
       }catch(e){
         if(SEA.window){ throw e }
         if(e == 'Error: ECDH is not a supported algorithm'){ console.log('Ignoring ECDH...') }
@@ -2352,20 +2354,22 @@
   ;USE(function(module){
     // Post-Quantum Hybrid Encryption (Phase 1) for SEA:
     // ML-KEM-768 + ECDH P-256 -> SHA-256 KDF -> AES-256-GCM with AAD-bound version & metadata.
-    var SEA = USE('./sea');
+    var SEA = USE('./sea'), shim = USE('./shim');
     if(!SEA || SEA.pq){ module.exports = SEA && SEA.pq; return }
 
     var nodeCrypto = null;
-    if(typeof require === 'function' && 'undefined' === typeof window){
-      try{ nodeCrypto = require('crypto'); }catch(e){}
+    if('undefined' === typeof window){
+      try{ nodeCrypto = USE('crypto', 1); }catch(e){}
     }
 
     var subtle = (nodeCrypto && nodeCrypto.webcrypto && nodeCrypto.webcrypto.subtle)
       || (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle)
-      || (SEA.window && SEA.window.crypto && SEA.window.crypto.subtle);
+      || (SEA.window && SEA.window.crypto && SEA.window.crypto.subtle)
+      || shim.subtle;
 
-    var TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : new (require('util').TextEncoder)();
-    var TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8') : new (require('util').TextDecoder)('utf-8');
+    var TE, TD;
+    try{ TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : (shim.TextEncoder ? new shim.TextEncoder() : null); }catch(e){}
+    try{ TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder('utf-8') : (shim.TextDecoder ? new shim.TextDecoder('utf-8') : null); }catch(e){}
     var has = Object.prototype.hasOwnProperty, customProvider = null, u;
     function own(o, k){ var v; return (o && 'object' === typeof o && u !== (v = o[k]) && has.call(o, k)) ? v : u }
 

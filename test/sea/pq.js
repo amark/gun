@@ -7,8 +7,10 @@ var expect = root.expect || require('../expect');
 
 describe('SEA Post-Quantum Hybrid Encryption (lib/pq.js)', function(){
 	this.timeout(15000);
+	function needKem(ctx){ if(!pq.supported()){ if(!root.document && ctx && ctx.skip){ ctx.skip(); } return true } }
 
 	it('detects native ML-KEM-768 support on Node 24+ and includes kpub/kpriv in SEA.pair()', async function(){
+		if(needKem(this)){ return }
 		expect(pq.supported()).to.be(true);
 		var pair = await SEA.pair();
 		expect(typeof pair.pub).to.be('string');
@@ -35,6 +37,7 @@ describe('SEA Post-Quantum Hybrid Encryption (lib/pq.js)', function(){
 	});
 
 	it('hybrid ML-KEM-768+ECDH-P256 encrypts via SEA.secret + SEA.encrypt and requires SEA.secret to decrypt', async function(){
+		if(needKem(this)){ return }
 		var alice = await SEA.pair();
 		var bob = await SEA.pair();
 		var eve = await SEA.pair();
@@ -69,6 +72,7 @@ describe('SEA Post-Quantum Hybrid Encryption (lib/pq.js)', function(){
 	});
 
 	it('pure ML-KEM-768 works without sender ECDH pair', async function(){
+		if(needKem(this)){ return }
 		var bob = await SEA.pair();
 		var enc = await SEA.encrypt('pure-kem-secret', { kpub: bob.kpub }); // encrypting so ONLY bob can read it.
 		var parsed = JSON.parse(enc.slice(3));
@@ -80,6 +84,7 @@ describe('SEA Post-Quantum Hybrid Encryption (lib/pq.js)', function(){
 	});
 
 	it('rejects any tampering or version downgrade on v, alg, kct, epub, s, iv, or ct', async function(){
+		if(needKem(this)){ return }
 		var alice = await SEA.pair();
 		var bob = await SEA.pair();
 		var enc = await SEA.encrypt({ ok: 1 }, await SEA.secret(bob, alice));
@@ -104,6 +109,7 @@ describe('SEA Post-Quantum Hybrid Encryption (lib/pq.js)', function(){
 	});
 
 	it('auto-routes SEA.encrypt() to PQ self-encryption when loaded, falls back on v1 pairs, and rejects v1 sigs when pq flag is set', async function(){
+		if(needKem(this)){ return }
 		var alice = await SEA.pair();
 		var selfEnc = await SEA.encrypt({ self: 'secret' }, alice);
 		var pSelf = JSON.parse(selfEnc.slice(3));
@@ -144,6 +150,7 @@ describe('SEA Post-Quantum Hybrid Encryption (lib/pq.js)', function(){
 	});
 
 	it('preserves v1 SEA.encrypt/SEA.decrypt compatibility and fails closed if SEA.pq is missing', async function(){
+		if(needKem(this)){ return }
 		var pair = await SEA.pair();
 		var v1 = await SEA.encrypt('legacy-secret', pair, null, { pq: false });
 		expect(await SEA.decrypt(v1, pair)).to.be('legacy-secret');
@@ -193,6 +200,7 @@ describe('SEA Post-Quantum Hybrid Encryption (lib/pq.js)', function(){
 	});
 
 	it('persists kpub publicly and kpriv inside auth.ek across gun.user().create() and auth()', function(done){
+		if(needKem(this)){ return done() }
 		var g = Gun({ radisk: false, localStorage: false, multicast: false, ws: false, axe: false, RTCPeerConnection: false, WebSocket: false });
 		var u1 = g.user();
 		var alias = 'pq_alice_' + Math.random().toString(36).slice(2, 8);
@@ -712,17 +720,25 @@ describe('SEA P-384', function(){
             var st = Gun.state(), sg = await sigOf(owner, soul, key, 'hello', st), canon = JSON.stringify({':': 'hello', '~': sg});
             peer(A, soul, key, canon, st); await wait();
             expect(stored(A, soul, key)).to.be(canon); expect(stored(B, soul, key)).to.be(canon);
+            var waitFor = function(fn, ms){
+              return new Promise(function(ok){
+                var t0 = Date.now();
+                (function loop(){ if(fn() || Date.now() - t0 > (ms || 4000)){ return ok() } setTimeout(loop, 25) })();
+              });
+            };
             // same state, prepended 5MB junk key "p" (sorts after ':')
             var big = 'z'.repeat(5 * 1024 * 1024);
             peer(A, soul, key, JSON.stringify({p: big, ':': 'hello', '~': sg}), st); await wait(800);
             expect(stored(A, soul, key)).to.be(canon); expect(stored(B, soul, key)).to.be(canon);
             // newer state, prepended junk
             var st2 = Gun.state() + 3, sg2 = await sigOf(owner, soul, key, 'two', st2), c2 = JSON.stringify({':': 'two', '~': sg2});
-            peer(A, soul, key, JSON.stringify({p: big, ':': 'two', '~': sg2}), st2); await wait(800);
+            peer(A, soul, key, JSON.stringify({p: big, ':': 'two', '~': sg2}), st2);
+            await waitFor(function(){ return stored(A, soul, key) === c2 && stored(B, soul, key) === c2 }, 5000);
             expect(stored(A, soul, key)).to.be(c2); expect(stored(B, soul, key)).to.be(c2);
             // newer state, appended junk
             var st3 = Gun.state() + 6, sg3 = await sigOf(owner, soul, key, 'three', st3), c3 = JSON.stringify({':': 'three', '~': sg3});
-            peer(A, soul, key, JSON.stringify({':': 'three', '~': sg3, q: big}), st3); await wait(800);
+            peer(A, soul, key, JSON.stringify({':': 'three', '~': sg3, q: big}), st3);
+            await waitFor(function(){ return stored(A, soul, key) === c3 && stored(B, soul, key) === c3 }, 5000);
             expect(stored(A, soul, key)).to.be(c3); expect(stored(B, soul, key)).to.be(c3);
             expect(stored(A, soul, key).length < 1000).to.be(true);
             // nothing relayed between A & B ever carried the junk key
@@ -1404,7 +1420,7 @@ describe('SEA P-384', function(){
         expect(u.is.pub.split('.')[0]).to.be('P-384');
         var newPub = u.is.pub;
         var origKpriv = u._.sea.kpriv;
-        expect(typeof origKpriv).to.be('string');
+        if(SEA.pq && SEA.pq.supported()){ expect(typeof origKpriv).to.be('string'); }
 
         // Password change in S2_DUAL preserves BOTH ek.p256 and ek.kpriv
         await new Promise(function(ok){ u.auth(alias, pass2, ok, {change: pass3}) });

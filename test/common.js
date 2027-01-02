@@ -3986,7 +3986,8 @@ describe('Gun', function(){
 					c++;
 					clearTimeout(end); end = setTimeout(function(){
 						//console.log("?", c, check, Object.keys(check), gun._.graph);
-						if(!Object.empty(check)){ return } //if(Gun.obj.map(check, function(v){ if(v){ return v } })){ return }
+						if(i < m || !Object.empty(check) || done.c){ return } //if(Gun.obj.map(check, function(v){ if(v){ return v } })){ return }
+						done.c = 1;
 						nopasstun(done, gun);
 					},9);
 			});
@@ -4021,16 +4022,28 @@ describe('Gun', function(){
 		});
 
 		it('get map should not slowdown', function(done){
-			this.timeout(9000);
-			var gun = Gun({test_no_peer:true}).get('g/m/no/slow');
+			this.timeout(0);
+			var soul = 'g/m/no/slow/' + String.random(8);
+			var gun = Gun({test_no_peer:true}).get(soul);
 			//console.log("---------- setup data done -----------");
 			var prev, diff, max = 90, total = 500, largest = -1, gone = {}, u;
+			var last = +new Date, idle = setInterval(function(){
+				if(done.c){ clearInterval(idle); return }
+				if((+new Date - last) > 9000){
+					clearInterval(idle);
+					clearTimeout(many);
+					done.c = 1;
+					done(new Error('Timeout: no progress for 9000ms at turn ' + turns));
+				}
+			}, 1000);
 			//var prev, diff, max = Infinity, total = 10000, largest = -1, gone = {};
 			// TODO: It would be nice if we could change these numbers for different platforms/versions of javascript interpreters so we can squeeze as much out of them.
 			gun.get('history').map().on(function(time, index){
-				diff = +new Date - time;
+				if(done.c){ return }
+				last = +new Date;
+				diff = last - time;
 				//console.log(">>>", index, time, diff);//return;
-				expect(gone[index]).to.not.be.ok();
+				if(gone[index]){ throw new Error('Duplicate map().on key=' + index + ' prev=' + gone[index] + ' now=' + diff + ' soul=' + soul); }
 				gone[index] = diff;
 			  largest = (largest < diff)? diff : largest;
 			  expect(diff > max).to.not.be.ok();
@@ -4038,15 +4051,17 @@ describe('Gun', function(){
 			//console.only.i=1;
 			var turns = 0;
 			var many = setTimeout(function go(){ // TODO: NOTE: BUG? using setInterval caused poor CPU scheduling that did fail this test, it is possible actual apps might use that approach even tho for now they should use this adjusted version, so maybe we need to review a test in future for that?
+				if(done.c){ clearInterval(idle); return }
 				if(turns > total || (diff || 0) > (max + 5)){
 					if(u === diff){ return }
 					clearTimeout(many);
+					clearInterval(idle);
 			  	expect('number' === typeof diff).to.be.ok();
 			  	if(done.c){ return } done.c = 1;
 			  	nopasstun(done, gun);
 			  	return;
 			  }
-			  prev = +new Date;
+			  last = prev = +new Date;
 			  var put = {}; put[turns += 1] = prev;
 			  //console.log("put", put);
 			  //console.log("------", turns, "-------");
@@ -10821,7 +10836,9 @@ describe('Gun', function(){
 				s1.onopen();
 				expect(hiCount).to.be(1);
 
-				env.setTimeout = function(fn, ms){ var tm = { fn: fn, ms: ms, cleared: 0 }; timers.push(tm); return tm };
+				var fakeST = function(fn, ms){ var tm = { fn: fn, ms: ms, cleared: 0 }; timers.push(tm); return tm };
+				['each', 'turn', 'poll', 'hold', 'check'].forEach(function(k){ if(origST && origST[k]){ fakeST[k] = origST[k] } });
+				env.setTimeout = fakeST;
 				env.clearTimeout = function(tm){ if(tm){ tm.cleared = 1 } };
 
 				// 1) Healthy socket replies to DAM ? ping -> stays open

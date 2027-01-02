@@ -1,12 +1,15 @@
 <html>
 	<head>
+		<meta charset="utf-8"/>
 		<title>Gun Tests</title>
 		<link rel="stylesheet" href="./mocha.css"/>
 		<style>
+			#wake-btn { display: block; width: 100%; padding: 22px; margin: 12px 0; font: bold 28px sans-serif; background: #ffd; color: #000; border: 3px solid #cc9; cursor: pointer; }
+			@media (hover: hover) and (pointer: fine) { #wake-btn { display: none; } }
 		</style>
-	  </head>
 	</head>
 	<body>
+		<button id="wake-btn" type="button">Tap to keep screen awake during tests</button>
 		<h1>REMEMBER: `npm run panic` PANIC test are not auto-run here.</h1>
 		Gun Tests
 		<div id="debug"></div>
@@ -34,15 +37,44 @@
 			if(!c.ls){ try{ Object.defineProperty(window, 'localStorage', { value: undefined, configurable: true }); }catch(e){} }
 			if(!c.idb){ try{ Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }); }catch(e){} }
 			if(!c.opfs){ try{ Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined, configurable: true }); }catch(e){} }
-			document.addEventListener('DOMContentLoaded', function(){
-				var el = document.createElement('div');
-				el.id = 'combo-banner';
-				el.style.cssText = 'padding:8px 12px;font:bold 14px monospace;background:#eef;border-bottom:1px solid #99c;';
-				el.textContent = c.done
-					? 'ALL ' + c.total + ' COMBOS PASSED!'
-					: 'Combo ' + (c.idx + 1) + '/' + c.total + ': ' + c.name + ' (localStorage=' + c.ls + ', indexedDB=' + c.idb + ', OPFS=' + c.opfs + ')';
-				document.body.prepend(el);
-			});
+			var el = document.createElement('div');
+			el.id = 'combo-banner';
+			el.style.cssText = 'padding:8px 12px;font:bold 14px monospace;background:#eef;border-bottom:1px solid #99c;';
+			el.textContent = c.done
+				? 'ALL ' + c.total + ' COMBOS PASSED!'
+				: 'Combo ' + (c.idx + 1) + '/' + c.total + ': ' + c.name + ' (localStorage=' + c.ls + ', indexedDB=' + c.idb + ', OPFS=' + c.opfs + ')';
+			document.body.prepend(el);
+			var btn = document.getElementById('wake-btn');
+			if(btn && (!window.matchMedia || !matchMedia('(hover: hover) and (pointer: fine)').matches)){
+				var wl = null;
+				function keepAwake(){
+					if(navigator.wakeLock && navigator.wakeLock.request){
+						navigator.wakeLock.request('screen').then(function(lock){
+							wl = lock;
+							btn.textContent = 'Screen Wake Lock ACTIVE (screen will stay on)';
+							btn.style.background = '#dfd';
+							lock.addEventListener && lock.addEventListener('release', function(){
+								wl = null;
+								btn.textContent = 'Wake Lock released — tap to re-enable';
+								btn.style.background = '#ffd';
+							});
+						}).catch(function(){ fallbackVid(); });
+					} else { fallbackVid(); }
+				}
+				function fallbackVid(){
+					if(btn._v){ btn._v.play && btn._v.play(); return; }
+					var v = btn._v = document.createElement('video');
+					v.setAttribute('playsinline', ''); v.muted = true; v.loop = true;
+					v.style.cssText = 'width:1px;height:1px;opacity:0.01;position:fixed;bottom:0;right:0;';
+					v.src = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAAu1tZGF0AAACrgYF//+q3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE0OCByMjY0MyA1YzY1NzA0IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlyaWdodCAyMDAzLTIwMTUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0zIGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMTMgbWU9aGV4IHN1Ym1lPTcgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MSBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTEgOHg4ZGN0PTEgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9LTIgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MyBiX3B5cmFtaWQ9MiBiX2FkYXB0PTEgYl9iaWFzPTAgZGlyZWN0PTEgd2VpZ2h0Yj0xIG9wZW5fZ29wPTAgd2VpZ2h0cD0yIGtleWludD0yNTAga2V5aW50X21pbj0yNSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAAW5lZ2cAAAABaGVhZAAAAAAAAAABAAABAAEAAQAAAAEAAAABAAEAAQAA';
+					document.body.appendChild(v);
+					var p = v.play && v.play();
+					if(p && p.then){ p.then(function(){ btn.textContent = 'Keep-awake video PLAYING'; btn.style.background = '#dfd'; }).catch(function(){}); }
+				}
+				btn.addEventListener('click', keepAwake);
+				document.addEventListener('visibilitychange', function(){ if(!document.hidden && !wl){ keepAwake(); } });
+				keepAwake();
+			}
 		}());
 		</script>
 		<script>mocha.setup({ui:'bdd',globals:[]});</script>
@@ -66,7 +98,7 @@
 
 		<script src="./common.js"></script>
 		<script>
-		if(location.search){
+		if(/[?&]debug\b/.test(location.search || '')){
 			Gun.debug = true;
 			console.log('async?', Gun.debug);
 		}
@@ -91,7 +123,16 @@
 			mocha.run();*/
 		run.on("fail", function(test, err){
 			console.log("!!!!!!!!!!!", test, err);
-			//alert(5);
+			var box = document.getElementById('fail-log');
+			if(!box){
+				box = document.createElement('pre');
+				box.id = 'fail-log';
+				box.style.cssText = 'background:#fee;color:#900;border:2px solid #c00;padding:12px;margin:8px 0;font:14px monospace;white-space:pre-wrap;word-break:break-word;';
+				var b = document.getElementById('combo-banner');
+				(b ? b.after(box) : document.body.prepend(box));
+			}
+			var title = test && test.fullTitle ? test.fullTitle() : (test && test.title ? test.title : 'unknown');
+			box.textContent += 'FAIL: ' + title + '\n' + (err && (err.stack || err.message) || err) + '\n\n';
 		})
 		</script>
 	</body>

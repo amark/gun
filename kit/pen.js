@@ -99,6 +99,9 @@ This whole comment MUST stay in this file at top.
 var pen = W.kit ? (W.kit.pen = {}) : (W.pen = {});
 var tag = D.createElement.bind(D), txt = D.createTextNode.bind(D);
 var has = Object.prototype.hasOwnProperty;
+// code annotations only run if their exact text was in the page when it loaded; later or injected text never runs.
+var trust = Object.create(null), ran;
+function trusted(c){ return has.call(trust, c.trim()) }
 
 pen.emo = Object.assign(Object.create(null), {
 smile:'\uD83D\uDE04',grin:'\uD83D\uDE01',laugh:'\uD83D\uDE02',wink:'\uD83D\uDE09',
@@ -519,6 +522,7 @@ if(/^\s*this\.on[a-z]+\s*=/i.test(c)){
   var m = c.match(/^this\.(on[a-z]+)\s*=\s*([\s\S]+)$/i);
   if(m){
     try{
+      if(!trusted(c)){ el.title = c; return }
       var fn = new Function('return (' + m[2].replace(/;?\s*$/, '') + ')')();
       if(typeof fn === 'function'){ el[m[1].toLowerCase()] = fn }
     }catch(e){}
@@ -603,7 +607,13 @@ W.addEventListener('hashchange', go);
 if(W.location.hash){ setTimeout(go, 0) }
 };
 
-function boot(){ pen.run(D.body) }
+function boot(){
+if(!ran){ ran = 1;
+  var all = (D.body && D.body.textContent) || '', re = /`\s*(this\.on[a-z]+\s*=[\s\S]*?)`/gi, m;
+  while(m = re.exec(all)){ trust[m[1].trim()] = 1 }
+}
+pen.run(D.body);
+}
 if(D.readyState === 'loading'){ D.addEventListener('DOMContentLoaded', boot, {once: true}) }
 else { boot() }
 }(window, document));

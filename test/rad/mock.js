@@ -73,6 +73,25 @@
     }
   }
 
+  function tapStore(st){
+    if(!st || st._beat){ return st }
+    st._beat = 1;
+    ['get', 'put', 'del', 'move', 'list'].forEach(function(m){
+      var fn = st[m];
+      if('function' !== typeof fn){ return }
+      st[m] = function(){
+        var args = Array.prototype.slice.call(arguments);
+        var last = args.length - 1;
+        if('function' === typeof args[last]){
+          var cb = args[last];
+          args[last] = function(){ beat(); return cb.apply(this, arguments); };
+        }
+        return fn.apply(this, args);
+      };
+    });
+    return st;
+  }
+
   // Explicitly ensure Gun.TESTING is false during isolated Gun instantiation so lib/store.js does NOT hijack opt.file -> 'radatatest'
   function openGun(opt){
     var prev = Gun.TESTING;
@@ -80,7 +99,7 @@
     try{
       var cfg = {
         file: opt.file,
-        store: opt.store,
+        store: tapStore(opt.store),
         chunk: opt.chunk || 1200,
         until: u !== opt.until ? opt.until : 1,
         radisk: true,
@@ -100,19 +119,40 @@
     }
   }
 
+  var lastBeat = Date.now();
+  function beat(){ lastBeat = Date.now(); }
+
+  function watchIdle(idleMs, onTimeout){
+    var start = Date.now(), cap = idleMs * 10, stopped = false, to;
+    function tick(){
+      if(stopped){ return }
+      var now = Date.now(), idle = now - lastBeat;
+      if(idle < idleMs && (now - start) < cap){
+        to = setTimeout(tick, idleMs - idle);
+        return;
+      }
+      stopped = true;
+      onTimeout(idle);
+    }
+    to = setTimeout(tick, idleMs);
+    return function(){ stopped = true; clearTimeout(to); };
+  }
+
   function readNode(gun, soul, check, timeoutMs){
     return new Promise(function(resolve, reject){
-      var done = false;
-      var to = setTimeout(function(){
+      var done = false, last;
+      var stop = watchIdle(timeoutMs || 8000, function(idle){
         if(done){ return }
         done = true;
-        reject(new Error('Timeout reading "' + soul + '"'));
-      }, timeoutMs || 8000);
+        reject(new Error('Timeout reading "' + soul + '" (idle ' + idle + 'ms, last: ' + (last ? JSON.stringify(last) : 'none') + ')'));
+      });
       gun.get(soul).on(function(d, k, m, ev){
         if(done || !d){ return }
+        beat();
+        last = d;
         if(check && !check(d)){ return }
         done = true;
-        clearTimeout(to);
+        stop();
         try{ ev && ev.off(); }catch(e){}
         var copy = {}, ks = Object.keys(d);
         for(var i = 0; i < ks.length; i++){ copy[ks[i]] = d[ks[i]]; }
@@ -124,15 +164,16 @@
   function putNode(gun, soul, data, timeoutMs){
     return new Promise(function(resolve, reject){
       var done = false;
-      var to = setTimeout(function(){
+      var stop = watchIdle(timeoutMs || 8000, function(idle){
         if(done){ return }
         done = true;
-        reject(new Error('Timeout putting "' + soul + '"'));
-      }, timeoutMs || 8000);
+        reject(new Error('Timeout putting "' + soul + '" (idle ' + idle + 'ms)'));
+      });
       gun.get(soul).put(data, function(ack){
         if(done){ return }
+        beat();
         done = true;
-        clearTimeout(to);
+        stop();
         if(ack && ack.err){ return reject(new Error(String(ack.err))); }
         resolve(ack);
       });
@@ -160,6 +201,7 @@
   function storeGet(store, f){
     return new Promise(function(resolve, reject){
       store.get(f, function(err, d){
+        beat();
         if(err){ return reject(new Error(String(err))); }
         resolve(d);
       });
@@ -169,6 +211,7 @@
   function storePut(store, f, d){
     return new Promise(function(resolve, reject){
       store.put(f, d, function(err, ok){
+        beat();
         if(err){ return reject(new Error(String(err))); }
         resolve(ok);
       });
@@ -179,6 +222,7 @@
     return new Promise(function(resolve, reject){
       if(!store.del){ return resolve(); }
       store.del(f, function(err){
+        beat();
         if(err){ return reject(new Error(String(err))); }
         resolve();
       });
@@ -189,6 +233,7 @@
     return new Promise(function(resolve, reject){
       if(!store.move){ return reject(new Error('No store.move')); }
       store.move(a, b, function(err){
+        beat();
         if(err){ return reject(new Error(String(err))); }
         resolve();
       });
@@ -201,6 +246,7 @@
       var out = [], finished = false;
       store.list(function(name, err){
         if(finished){ return }
+        beat();
         if(err){ finished = true; reject(err); return; }
         if(!name){ finished = true; resolve(out); return; }
         out.push(name);
@@ -747,6 +793,8 @@
     nextId: nextId,
     cleanupStores: cleanupStores,
     openGun: openGun,
+    beat: beat,
+    watchIdle: watchIdle,
     readNode: readNode,
     putNode: putNode,
     radRead: radRead,

@@ -31,7 +31,7 @@ var Gun;
     if(!u.mock){ s.push('./rad/mock.js') }
     if(!u.snapshots){ s.push('./rad/unified-snapshots.js') }
     s.push('./rad/unified-migrate.js');
-    for(var i = 0; i < s.length; i++){ document.write('<script src="' + s[i] + '"><\/script>') }
+    for(var i = 0; i < s.length; i++){ document.write('<script charset="utf-8" src="' + s[i] + '"><\/script>') }
   }
 
 }(this));

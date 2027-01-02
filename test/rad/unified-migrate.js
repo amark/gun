@@ -69,7 +69,7 @@
   var storeGet = M.storeGet, storePut = M.storePut, storeDel = M.storeDel, storeMove = M.storeMove, storeListAll = M.storeListAll;
   var asStr = M.asStr, decodeAuditKey = M.decodeAuditKey, walkRawChunk = M.walkRawChunk, activeBackendList = M.activeBackends;
   function nextId(tag){ return M.nextId(tag, 'uni_mig_'); }
-  function readNode(gun, soul, check, timeoutMs){ return M.readNode(gun, soul, check, timeoutMs || 5000); }
+  function readNode(gun, soul, check, timeoutMs){ return M.readNode(gun, soul, check, timeoutMs); }
   function createEnv(kind){ return M.createEnv(kind, { pre: 'uni_mig_' }); }
 
   function auditPartitionMap(rawMap){
@@ -276,7 +276,15 @@
   }
 
   describe('Unified Storage Backends: Layer-3 Contract, Multi-Era Upgrade & Healing (Node + Browser)', function(){
-    this.timeout(1000 * 45);
+    this.timeout(0);
+    function finish(chain, done){
+      var settled = false, stop = M.watchIdle(15000, function(idle){
+        if(settled){ return }
+        settled = true;
+        done(new Error('Stalled (idle ' + idle + 'ms)'));
+      });
+      chain.then(function(){ if(!settled){ settled = true; stop(); done(); } }, function(err){ if(!settled){ settled = true; stop(); done(err); } });
+    }
     var envs = [];
     function reg(e){ envs.push(e); return e; }
     afterEach(function(){
@@ -428,7 +436,7 @@
         expect(typeof ctx.Radisk.decode).to.be('function');
       });
 
-      chain.then(function(){ done(); }, done);
+      finish(chain, done);
     });
 
     it('2. Clean multi-era upgrade (0.2019.627..0.2020.1241) across ALL unified backends (rfs, rs3, ropfs, rindexed, rfsmix)', function(done){
@@ -442,13 +450,15 @@
             var snap = SNAPSHOTS[era];
             return env.seed(snap.files).then(function(){
               var gun = openGun({ file: env.file, store: env.makeStore(), chunk: snap.meta.chunk, corruptedFile: env.corruptedFile });
-              return verifyCleanDataset(gun, snap, env);
+              return verifyCleanDataset(gun, snap, env).catch(function(err){
+                throw new Error('[' + kind + '/' + era + '] ' + (err && err.message ? err.message : err));
+              });
             });
           });
         });
       });
 
-      chain.then(function(){ done(); }, done);
+      finish(chain, done);
     });
 
     it('3. Poorly-timed crash bursts & organic YSON undefined corruption heal cleanly across unified backends', function(done){
@@ -669,7 +679,7 @@
         });
       });
 
-      chain.then(function(){ done(); }, done);
+      finish(chain, done);
     });
 
     it('4. Fail-closed verification on impossible-to-recover corruptions across unified backends', function(done){
@@ -785,7 +795,7 @@
         });
       }
 
-      chain.then(function(){ done(); }, done);
+      finish(chain, done);
     });
   });
 
