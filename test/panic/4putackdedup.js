@@ -206,25 +206,33 @@ describe("Dedup load balancing GETs", function(){
 			var many = test.props.config.browsers;
 			console.log("Alice is saving...");
 			test.c = 0;
-			ref.put({hello: 'world'}, function(ack){
-				if(!ack.ok.yay){
-					test.fail("ERROR: No custom ack!");
-					console.log("ERROR: No custom ack!");
-					return no_custom_ack;
-				}
-				//console.log("I saved data, this is the ACK", JSON.stringify(ack));
-				test.c++;
-				clearTimeout(test.to);
-				test.to = setTimeout(function(){
-					if(test.c >= (many/2)){
-						test.fail("ERROR: Too many acks!");
-						console.log("ERROR: Too many acks!");
-						return too_many_acks;
+			var tries = 0, retry;
+			function send(){
+				if(test.c){ return }
+				if(++tries > 5){ test.fail("ERROR: No acks after 5 tries!"); return no_acks; }
+				if(tries > 1){ console.log("No probabilistic ack (10% chance), retrying (" + tries + "/5)..."); }
+				retry = setTimeout(send, 2500);
+				ref.put({hello: 'world'}, function(ack){
+					clearTimeout(retry);
+					if(!ack.ok.yay){
+						test.fail("ERROR: No custom ack!");
+						console.log("ERROR: No custom ack!");
+						return no_custom_ack;
 					}
-					test.done();
-				}, 999);
-				
-			}, {ok: 3, acks: 9999});
+					//console.log("I saved data, this is the ACK", JSON.stringify(ack));
+					test.c++;
+					clearTimeout(test.to);
+					test.to = setTimeout(function(){
+						if(test.c >= (many/2)){
+							test.fail("ERROR: Too many acks!");
+							console.log("ERROR: Too many acks!");
+							return too_many_acks;
+						}
+						test.done();
+					}, 999);
+				}, {ok: 3, acks: 9999});
+			}
+			send();
 		}, {config: config});
 	});
 
