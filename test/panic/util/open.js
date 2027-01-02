@@ -11,22 +11,23 @@ module.exports = {
             throw new Error('Invalid URL');
         }
         try {
-			require('puppeteer').launch(options).then(browser => {
-				_browsers.push(browser);
-				Array(count).fill(0).forEach((x, i) => {
-					console.log('Opening browser page ' + i + ' with puppeteer...');
-					browser.newPage().then(page => {
-						page.on('console', msg => {
-							if (msg.text() === 'JSHandle@object') {
-								// FIXME: Avoid text comparison
-								return;
-							}
-							console.log(`${i} [${msg.type()}]: ${msg.text()}`);
-						});
-						return page.goto(url);
-					}).then(() => {
-						console.log('Browser page ' + i + ' open');
+			var puppeteer = require('puppeteer');
+			Array(count).fill(0).forEach((x, i) => {
+				console.log('Opening browser page ' + i + ' with puppeteer...');
+				puppeteer.launch(options).then(browser => {
+					_browsers.push(browser);
+					return browser.pages().then(pages => pages[0] || browser.newPage());
+				}).then(page => {
+					page.on('console', msg => {
+						if (msg.text() === 'JSHandle@object') {
+							// FIXME: Avoid text comparison
+							return;
+						}
+						console.log(`${i} [${msg.type()}]: ${msg.text()}`);
 					});
+					return page.goto(url);
+				}).then(() => {
+					console.log('Browser page ' + i + ' open');
 				});
 			});
 		} catch (err) {

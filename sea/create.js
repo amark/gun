@@ -66,6 +66,13 @@
         if(kpub){ act.data.kpub = kpub; }
         var ek = {priv: act.pair.priv, epriv: act.pair.epriv};
         if(kpriv){ ek.kpriv = kpriv; }
+        if(opt.p256 && opt.p256.length){
+          var seen256 = Object.create(null);
+          ek.p256 = act.pair.p256 = opt.p256.filter(function(x){
+            if(!x || !x.pub || seen256[x.pub]){ return false }
+            return seen256[x.pub] = true;
+          }).sort(function(a, b){ return a.pub < b.pub ? -1 : (a.pub > b.pub ? 1 : 0) });
+        }
         SEA.encrypt(ek, act.proof, act.f, {raw:1}); // to keep the private key safe, we AES encrypt it with the proof of work!
       }
       act.f = function(auth){
@@ -96,6 +103,7 @@
         delete user.is;
         delete user._.is;
         delete user._.sea;
+        delete user._.old;
       }
       if(SEA.window){
         try{var sS = {};

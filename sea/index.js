@@ -77,6 +77,7 @@
       if(tmp = SEA.opt.pub(soul)){ // special case, account data for a public key.
         check.pub(eve, msg, val, key, soul, at, no, at.user||'', tmp); return;
       }
+      if(0 <= soul.indexOf('~')){ return no("Invalid public key soul.") } // FAIL CLOSED: never let malformed/stripped/oversized '~' souls bypass SEA into check.any
       check.any(eve, msg, val, key, soul, at, no, at.user||''); return;
       eve.to.next(msg); // not handled
     }
@@ -92,6 +93,7 @@
         if(data && (data === target || (64 === target.length && /^[0-9a-fA-F]{64}$/.test(target) && data === hexToBase64(target)))){
           var pub = SEA.opt.pub(soul);
           if(pub){ return check.pub(eve, msg, val, key, soul, at, no, at.user||'', pub) }
+          if(0 <= soul.indexOf('~')){ return no("Invalid public key soul.") }
           return eve.to.next(msg);
         }
         no("Data hash not same as hash!");
@@ -207,10 +209,12 @@
         return no("Account not same!")
       }
 
+      var rot = ('rot' === key && '~' + pub === soul);
       var rawStar = get(raw, '*'), rawPlus = get(raw, '+');
       var myIs = get(user, 'is'), myPub = get(myIs, 'pub'), myPair = get(get(user, '_'), 'sea');
       var m = msg._||0, myOpt = get(m.msg && has.call(m, 'msg') && m.msg, 'opt'), myCertOpt = get(myOpt, 'cert');
       if (!(m.via && has.call(m, 'via')) && myPub && myPair && !rawStar && !rawPlus && (pub === myPub || (pub !== myPub && myCertOpt))){
+        if (rot && (pub !== myPub || !(await SEA.opt.rot(val, pub)))) return no("Invalid rotation public key!");
         SEA.opt.pack(msg.put, packed => {
           SEA.sign(packed, myPair, async function(data) {
             if (u === data) return no(SEA.err || 'Signature fail.')
@@ -252,16 +256,17 @@
         return;
       }
 
-      const verifyMsg = keyPub => {
+      const verifyMsg = (keyPub, cert) => {
         var mctx = msg._;
         var allowLegacy = Boolean(('function' == typeof mctx && mctx.faith && has.call(mctx, 'faith') && !(mctx.via && has.call(mctx, 'via'))) || (SEA.opt.legacy && has.call(SEA.opt, 'legacy')));
         SEA.opt.pack(msg.put, packed => {
-          SEA.verify(packed, keyPub, function(data){ var tmp;
+          SEA.verify(packed, keyPub, async function(data){ var tmp;
             data = SEA.opt.unpack(data, key, msg.put, allowLegacy);
             if (u === data) return no("Unverified data.") // make sure the signature matches the account it claims to be on. // reject any updates that are signed with a mismatched account.
+            if (rot && (cert || !(await SEA.opt.rot(data, pub)))) return no("Invalid rotation public key!");
             if ((tmp = link_is(data)) && pub === SEA.opt.pub(tmp)) (at.sea.own[tmp] = at.sea.own[tmp] || Object.create(null))[pub] = 1
             msg.put['='] = data;
-            return eve.to.next(msg);
+            SEA.opt.canon(msg.put, cert, function(){ eve.to.next(msg) }); // drop unsigned outer junk keys (junk-field attack)
           });
         })
       }
@@ -269,7 +274,7 @@
       if(rawStar){ // check if cert ('+') and putter's pub ('*') exist
         // verify cert with graph owner's pub before permitting putter's pub ('*')
         verify(rawPlus||'', rawStar, get(raw, ':'), _ => { // Thanks @MiniTurtle - verify cert first & don't rely on any && combos.
-          verifyMsg(rawStar);
+          verifyMsg(rawStar, 1);
         });
         return;
       }
@@ -288,16 +293,77 @@
 
     var valid = Gun.valid, link_is = function(d,l){ return 'string' == typeof (l = valid(d)) && l }, state_ify = (Gun.state||'').ify;
 
-    var pubcut = /[^\w_-]/; // anything not alphanumeric or _ -
+    var pubend = /[^A-Za-z0-9_-]/g;
     SEA.opt.pub = function(s){
       if('string' !== typeof s || !s){ return }
-      s = s.split('~');
-      if(!s || !(s = s[1])){ return }
-      s = s.split(pubcut).slice(0,2);
-      if(!s || 2 != s.length){ return }
-      if('@' === (s[0]||'')[0]){ return }
-      s = s.slice(0,2).join('.');
-      return s;
+      var i = s.indexOf('~');
+      if(0 > i || i + 1 >= s.length || 64 === s.charCodeAt(i + 1)){ return } // O(1) bail if no '~' or '~@' alias
+      var cap = SEA.opt.len || 0, j = i + 1, l = s.length, lim = cap ? Math.min(l, j + cap) : l;
+      var parts = [], n = 2, st = j, c;
+      while(j <= lim){
+        c = j < l ? s.charCodeAt(j) : 0;
+        if((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || 95 === c || 45 === c){
+          if(j >= lim || (0 === parts.length && j - st >= 48)){ return } // O(1) fail-closed on oversized/no-dot/huge-tag (zero truncation)
+          j++; continue;
+        }
+        if(j === st){ return } // empty segment
+        parts.push(s.slice(st, j));
+        if(1 === parts.length && parts[0].length <= 32 && /^P-\d+$/.test(parts[0])){ n = 3; lim = Math.min(lim, i + 1 + 512) }
+        else if(1 === parts.length && parts[0].length >= 33){ lim = Math.min(lim, i + 1 + 128) }
+        if(parts.length === n){ return parts.join('.') }
+        if(46 !== c){ return } // must be '.' between key segments
+        st = ++j;
+        if(!cap && 1 === parts.length && 2 === n && parts[0].length < 33){ // C++ scan for unbounded raw PQ bodies
+          pubend.lastIndex = st;
+          var m = pubend.exec(s), e = m ? m.index : l;
+          return e > st ? parts[0] + '.' + s.slice(st, e) : u;
+        }
+      }
+    }
+    SEA.opt.canon = function(put, cert, cb){ var v = put[':']; // async YSON (<9ms non-blocking on 5MB junk attacks); zero re-stringify on honest writes.
+      if('string' !== typeof v || 123 !== v.charCodeAt(0)){ return cb() }
+      JSON.parseAsync(v, function(err, j){
+        if(err || !j || 'object' !== typeof j || Array.isArray(j) || !has.call(j, ':') || u === j[':'] || 'string' !== typeof j['~']){ return cb() }
+        var ks = Object.keys(j), ok = 1, c = j['+'], star = j['*'], w = {}, i, k;
+        for(i = 0; i < ks.length; i++){
+          k = ks[i];
+          if(':' === k || '~' === k){ continue }
+          if(cert && ('+' === k || '*' === k) && c && 'object' === typeof c && !Array.isArray(c) && 'string' === typeof star && star){ continue }
+          ok = 0; break;
+        }
+        if(ok && cert && c && 'object' === typeof c && !Array.isArray(c)){
+          var ck = Object.keys(c);
+          for(i = 0; i < ck.length; i++){ if('m' !== ck[i] && 's' !== ck[i]){ ok = 0; break } }
+        }
+        if(ok){ return cb() } // 99.99% fast path: no junk keys, preserve wire bytes verbatim
+        if(!cert || !c || 'object' !== typeof c || Array.isArray(c) || 'string' !== typeof star || !star){
+          return JSON.stringifyAsync({':': j[':'], '~': j['~']}, function(e, s){
+            if(!e && 'string' === typeof s && s !== v){ put[':'] = s }
+            cb();
+          });
+        }
+        Object.keys(c).forEach(function(ck2){ if(('m' === ck2 || 's' === ck2) && has.call(c, ck2)){ w[ck2] = c[ck2] } });
+        if('*+:~' === ks.filter(function(k2){ return ':' === k2 || '~' === k2 || '+' === k2 || '*' === k2 }).join('')){
+          return JSON.stringifyAsync({'*': star, '+': w, ':': j[':'], '~': j['~']}, function(e, s){
+            if(!e && 'string' === typeof s && s !== v){ put[':'] = s }
+            cb();
+          });
+        }
+        // Preserve ':~+*' cert order asynchronously via YSON (never sync JSON.stringify)
+        var out = {}, left = 4, fail;
+        function part(tag, val){
+          JSON.stringifyAsync(val, function(e, s){
+            if(fail){ return }
+            if(e || 'string' !== typeof s){ fail = 1; return cb() }
+            out[tag] = s;
+            if(--left){ return }
+            var full = '{":":' + out[':'] + ',"~":' + out['~'] + ',"+":' + out['+'] + ',"*":' + out['*'] + '}';
+            if(full !== v){ put[':'] = full }
+            cb();
+          });
+        }
+        part(':', j[':']); part('~', j['~']); part('+', w); part('*', star);
+      });
     }
     SEA.opt.stringy = function(t){
       // TODO: encrypt etc. need to check string primitive. Make as breaking change.

@@ -157,6 +157,8 @@ describe("Put ACK", function(){
 				var hear = dam.hear;
 				dam.hear = function(raw, peer){
 					hear(raw, peer);
+					// Ignore dam:'?' liveness probes/pongs triggered by websocket.js wake()/probe() on browser focus/visibility events.
+					try{ var m = JSON.parse(raw); if('?' === m.dam){ return } }catch(e){}
 					ref.hear.push(raw);
 				}
 
@@ -164,7 +166,8 @@ describe("Put ACK", function(){
 				Object.keys(peers).forEach(function(peer){
 					peer = peers[peer];
 					peer.say = function(raw){
-						(ref.say || (ref.say = [])).push(raw); // add to count.
+						// Ignore outbound dam:'?' wake()/probe() pings so focus events do not false-fail said_too_much.
+						try{ var m = JSON.parse(raw); if('?' !== m.dam){ (ref.say || (ref.say = [])).push(raw) } }catch(e){ (ref.say || (ref.say = [])).push(raw) }
 						peer.wire.send(raw);
 					}
 				});

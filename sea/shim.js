@@ -30,9 +30,14 @@
     }
     if(!api.crypto){try{
       var crypto = require('crypto', 1);
-      Object.assign(api, {crypto, random: (len) => api.Buffer.from(crypto.randomBytes(len))});      
-      const { Crypto: WebCrypto } = require('@peculiar/webcrypto', 1);
-      api.ossl = api.subtle = new WebCrypto({directory: 'ossl'}).subtle // ECDH
+      Object.assign(api, {crypto, random: (len) => api.Buffer.from(crypto.randomBytes(len))});
+      var webcrypto = (crypto||o).webcrypto || ('undefined' != typeof globalThis && globalThis.crypto) || o;
+      if(webcrypto.subtle){
+        api.ossl = api.subtle = webcrypto.subtle;
+      } else {
+        const { Crypto: WebCrypto } = require('@peculiar/webcrypto', 1);
+        api.ossl = api.subtle = new WebCrypto({directory: 'ossl'}).subtle // ECDH fallback for Node <15
+      }
     }catch(e){
       var webcrypto = (crypto||o).webcrypto || ('undefined' != typeof globalThis && globalThis.crypto) || o;
       api.crypto = api.crypto || (webcrypto.subtle && webcrypto);

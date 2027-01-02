@@ -69,7 +69,7 @@ Gun.chain.get = function(key, cb, as){
 			}
 			// call:
 			if(root.pass){ if(root.pass[id+at.id]){ return } root.pass[id+at.id] = 1 }
-			if(opt.on){ opt.ok.call(at.$, data, at.get, msg, eve || any); return } // TODO: Also consider breaking `this` since a lot of people do `=>` these days and `.call(` has slower performance.
+			if(opt.on){ if((cat.soul || cat.has) && !('nix' in cat) && any.saw && msg && (msg.VIA || -1 === msg.g)){ return } any.saw = 1; opt.ok.call(at.$, data, at.get, msg, eve || any); return } // TODO: Also consider breaking `this` since a lot of people do `=>` these days and `.call(` has slower performance.
 			if(opt.v2020){ opt.ok(msg, eve || any); return }
 			msg = Object.assign(Object.create(null), msg); msg.put = data; // 2019 COMPATIBILITY! TODO: GET RID OF THIS!
 			opt.ok.call(opt.as, msg, eve || any); // is this the right

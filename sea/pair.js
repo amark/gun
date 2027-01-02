@@ -21,19 +21,23 @@
       opt = opt || {};
 
       var ecdhSubtle = shim.ossl || shim.subtle;
-      // First: ECDSA keys for signing/verifying...
-      var sa = await shim.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, true, [ 'sign', 'verify' ])
+      var crv = opt.curve || S.curve, tag = ('P-256' === crv)? '' : crv+'.', ec = /^P-\d+$/.test(crv), dhc = {Ed25519: 'X25519', Ed448: 'X448'}[crv] || (ec ? crv : S.curve), dhec = /^P-\d+$/.test(dhc);
+      var sub = ec? shim.subtle : S.native; ecdhSubtle = dhec? ecdhSubtle : S.native;
+      // First: signing/verifying keypair (ECDSA, Ed25519/Ed448, or raw PQ e.g. ML-DSA-*)...
+      var sa = await sub.generateKey(ec? {name: 'ECDSA', namedCurve: crv} : {name: crv}, true, [ 'sign', 'verify' ])
       .then(async (keys) => {
-        // privateKey scope doesn't leak out from here!
-        //const { d: priv } = await shim.subtle.exportKey('jwk', keys.privateKey)
         var key = {};
-        key.priv = (await shim.subtle.exportKey('jwk', keys.privateKey)).d;
-        var pub = await shim.subtle.exportKey('jwk', keys.publicKey);
-        //const pub = Buff.from([ x, y ].join(':')).toString('base64') // old
-        key.pub = pub.x+'.'+pub.y; // new
-        // x and y are already base64
-        // pub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
-        // but split on a non-base64 letter.
+        try{
+          var jp = await sub.exportKey('jwk', keys.privateKey);
+          var pub = await sub.exportKey('jwk', keys.publicKey);
+          if(!jp.d || !pub.x){ throw 1 }
+          key.priv = jp.d;
+          key.pub = tag+pub.x+(pub.y? '.'+pub.y : '');
+        }catch(e){ // uniform raw-public + pkcs8 fallback for WebCrypto PQ signing algs (ML-DSA-*, etc.)
+          var b64u = function(buf){ return shim.Buffer.from(new Uint8Array(buf)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') };
+          key.priv = b64u(await sub.exportKey('pkcs8', keys.privateKey));
+          key.pub = tag + b64u(await sub.exportKey('raw-public', keys.publicKey));
+        }
         return key;
       })
       
@@ -42,14 +46,14 @@
       // Next: ECDH keys for encryption/decryption...
 
       try{
-      var dh = await ecdhSubtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, true, ['deriveKey'])
+      var dh = await ecdhSubtle.generateKey(dhec? {name: 'ECDH', namedCurve: dhc} : {name: dhc}, true, ['deriveKey'])
       .then(async (keys) => {
         // privateKey scope doesn't leak out from here!
         var key = {};
         key.epriv = (await ecdhSubtle.exportKey('jwk', keys.privateKey)).d;
         var pub = await ecdhSubtle.exportKey('jwk', keys.publicKey);
         //const epub = Buff.from([ ex, ey ].join(':')).toString('base64') // old
-        key.epub = pub.x+'.'+pub.y; // new
+        key.epub = (dhec && 'P-256' === dhc ? '' : dhc+'.')+pub.x+(pub.y? '.'+pub.y : ''); // new
         // ex and ey are already base64
         // epub is UTF8 but filename/URL safe (https://www.ietf.org/rfc/rfc3986.txt)
         // but split on a non-base64 letter.

@@ -29,16 +29,20 @@
         if(cb){ try{ cb() }catch(e){console.log(e)} }
         return;
       }
-      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub) : await (shim.ossl || shim.subtle).importKey('jwk', S.jwk(pub), {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);
+      var c = S.ecc(pub);
+      if(!c){ throw "Unsupported SEA curve or invalid public key." }
+      if(c.alg && c.alg+'.' !== json.s.slice(0, c.alg.length+1)){ throw "Signature algorithm does not match key." }
+      var key = SEA.opt.slow_leak? await SEA.opt.slow_leak(pub, c) : await S.vkey(pub, c);
       if(!key){ throw "Invalid public key." }
       var buf, sig, check, tmp; try{
-        var hash = await sha(json.m);
-        buf = shim.Buffer.from(json.s, opt.encode || 'base64'); // NEW DEFAULT!
+        var hash = c.alg? S.enc(('string' == typeof json.m)? json.m : await shim.stringify(json.m)) : await sha(json.m);
+        buf = shim.Buffer.from(c.alg? json.s.slice(c.alg.length+1) : json.s, opt.encode || 'base64'); // NEW DEFAULT!
         sig = new Uint8Array(buf);
-        check = await (shim.ossl || shim.subtle).verify({name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
+        check = await S.sub(c).verify(c.ver || {name: 'ECDSA', hash: {name: 'SHA-256'}}, key, sig, new Uint8Array(hash));
         if(!check){ throw "Signature did not match." }
       }catch(e){
-        if(SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
+        if(c.alg){ throw e } // tagged algs have no legacy fallback, runtime error is a clean SEA.err.
+        if( SEA.opt.fallback && has.call(SEA.opt, 'fallback')){
           return await SEA.opt.fall_verify(data, pair, cb, opt);
         }
       }
@@ -58,14 +62,14 @@
     // legacy & ossl memory leak mitigation:
 
     var knownKeys = new Map();
-    var keyForPair = SEA.opt.slow_leak = pair => {
+    var keyForPair = SEA.opt.slow_leak = (pair, c) => {
       if ('string' !== typeof pair) return;
       var hit = knownKeys.get(pair);
       if (hit) return hit;
-      var jwk = S.jwk(pair);
-      if (!jwk.x || !jwk.y) return;
-      if (knownKeys.size >= 64) knownKeys.clear();
-      var p = Promise.resolve().then(() => (shim.ossl || shim.subtle).importKey("jwk", jwk, {name: 'ECDSA', namedCurve: 'P-256'}, false, ["verify"]));
+      c = c || S.ecc(pair);
+      if (!c) return;
+      if (knownKeys.size >= 64) knownKeys.delete(knownKeys.keys().next().value);
+      var p = Promise.resolve().then(() => S.vkey(pair, c));
       knownKeys.set(pair, p);
       p.catch(() => { if (knownKeys.get(pair) === p) knownKeys.delete(pair); });
       return p;
@@ -75,6 +79,7 @@
     SEA.opt.fall_verify = async function(data, pair, cb, opt, f){
       if(f === SEA.opt.fallback){ throw "Signature did not match" } f = f || 1;
       var tmp = data||'';
+      if(tmp && 'object' === typeof tmp && has.call(tmp, ':') && !SEA.opt.check(tmp[':'])){ throw "Signature did not match." } // Thanks @OisinHick - don't shuffle via stripped SEA fallback.
       data = SEA.opt.unpack(data) || data;
       var json = await S.parse(data), pub = ('string' === typeof pair) ? pair : get(pair, 'pub');
       if(!json || 'object' !== typeof json || u === json.m || 'string' !== typeof json.s || !has.call(json, 'm') || !has.call(json, 's')){ throw "Signature did not match." }

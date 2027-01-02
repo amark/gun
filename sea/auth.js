@@ -26,8 +26,13 @@
       act.a = function(data){
         if(!data){ return act.b() }
         if(!get(data, 'pub')){
-          var tmp = []; Object.keys(data).forEach(function(k){ if('_'==k){ return } tmp.push(data[k]) })
-          return act.b(tmp);
+          var tmp = [], old = [];
+          Object.keys(data).forEach(function(k){
+            if('_'==k){ return }
+            var lk = data[k], p = SEA.opt.pub(lk && lk['#']);
+            (p && SEA.opt.old && SEA.opt.old(p)? old : tmp).push(lk);
+          });
+          return act.b(tmp.concat(old));
         }
         if(act.name){ return act.f(data) }
         act.c(get(act.data = data, 'auth'));
@@ -70,6 +75,8 @@
         var kpub = get(pair, 'kpub') || get(data, 'kpub'), kpriv = get(pair, 'kpriv') || get(half, 'kpriv');
         if(kpub){ p.kpub = kpub; }
         if(kpriv){ p.kpriv = kpriv; }
+        var p256 = get(pair, 'p256') || get(half, 'p256');
+        if(p256 && p256.length){ p.p256 = p256; }
         act.g(act.lol = p);
       }
       act.g = function(pair){
@@ -85,8 +92,17 @@
         if(get(pair, 'kpub')){ user.is.kpub = get(pair, 'kpub'); }
         at.sea = act.pair;
         cat.ing = false;
+        if(!pass && SEA.opt.old && SEA.opt.old(pair.pub)){
+          Gun.log("Warning: P-256 account authenticated without password; cannot auto-migrate to P-384/.rot.");
+        }
         try{if(pass && u == get(obj_ify(get(cat.root.graph['~'+pair.pub], 'auth')), ':')){ opt.shuffle = opt.change = pass; } }catch(e){} // migrate UTF8 & Shuffle!
+        if(pass && alias && !get(opt, 'change') && SEA.opt.old && SEA.opt.old(pair.pub) && SEA.opt.auto){
+          return SEA.opt.auto(gun, root, alias, pass, pair, act.data, opt, cb || noop);
+        }
         get(opt, 'change')? act.z() : (cb || noop)(at);
+        if(!get(opt, 'change') && pair.p256 && pair.p256.length && SEA.opt.move){
+          pair.p256.forEach(function(op){ SEA.opt.move(root, op, pair) });
+        }
         if(SEA.window && ((gun.back('user')._).opt||opt).remember){
           // TODO: this needs to be modular.
           try{var sS = {};
@@ -120,6 +136,7 @@
       act.y = function(proof){
         var ek = {priv: act.pair.priv, epriv: act.pair.epriv};
         if(get(act.pair, 'kpriv')){ ek.kpriv = get(act.pair, 'kpriv'); }
+        if(get(act.pair, 'p256')){ ek.p256 = get(act.pair, 'p256'); }
         SEA.encrypt(ek, proof, act.x, {raw:1});
       }
       act.x = function(auth){
