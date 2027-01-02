@@ -1,7 +1,7 @@
 /*
 Make sure that our writes are all saved by the other browser.
 // Note: This test has many manual adjustments: Many features disabled, etc. consider some variations.
-// Bug: Failing due to lS ack disabled if peered, need to fix with advanced probabilistic mode.
+// Note: Carl subscribes via .map().on() so #1377 localStorage filter persists & probabilistically acks child nodes test/0..999.
 */
 
 // <-- PANIC template, copy & paste, tweak a few settings if needed...
@@ -122,7 +122,8 @@ describe("Put ACK", function(){
 				try{ indexedDB.deleteDatabase('radata') }catch(e){}
 				var env = test.props;
 				var gun = Gun({peers: 'http://'+ env.config.IP + ':' + (env.config.port + 1) + '/gun', localStorage: window.ALICE? false : true});
-				window.ref = gun.get('test').on(function(){ });
+				window.ref = gun.get('test');
+				if(!window.ALICE){ window.ref.map().on(function(){ }); }
 			}, {i: i += 1, config: config})); 
 		});
 		return Promise.all(tests);

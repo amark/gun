@@ -137,12 +137,13 @@ describe("Put ACK", function(){
 		return alice.run(function(test){
 			console.log("I AM ALICE");
 			test.async();
-			var c = test.props.acks, acks = {}, tmp;
+			var c = test.props.acks, acks = {}, tmp, done;
 			c = c < 2? 2 : c; // at least 2 acks.
 			ref.put({hello: 'world'}, function(ack){
 				acks[ack['#']] = 1; // uniquely list all the ack IDs.
 				tmp = Object.keys(acks).length;
-				if(tmp >= c){ // when there are enough
+				if(tmp >= c && !done){ // when there are enough (guard so 3rd+ ack doesn't call wire() twice!)
+					done = 1;
 					setTimeout(function(){
 						test.done(); // confirm test passes
 						wire(); // start sniffing for future tests
@@ -218,8 +219,8 @@ describe("Put ACK", function(){
 	it("DAM", function(){
 		return alice.run(function(test){
 			test.async();
-			if(ref.hear.length > 1){ return heard_to_much } // Alice should hear the GET
-			if(ref.say){ return said_too_much } // But should not reply because their reply hash dedups with an earlier reply that was added to the GET.
+			if(ref.hear.length > 1){ console.log("ALICE HEARD:", JSON.stringify(ref.hear)); return heard_to_much } // Alice should hear the GET
+			if(ref.say){ console.log("ALICE SAID:", JSON.stringify(ref.say)); return said_too_much } // But should not reply because their reply hash dedups with an earlier reply that was added to the GET.
 			test.done()
 		}, {acks: config.relays});
 	});
