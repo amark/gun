@@ -21,7 +21,18 @@ var Gun;
   }
 
   try{ var expect = global.expect = require("../expect") }catch(e){}
-  if(typeof require === 'function' && typeof window === 'undefined'){ require('./cloud') }
+  if(typeof require === 'function' && typeof window === 'undefined'){ require('./cloud'); require('./unified-migrate.js') }
+  if(typeof window !== 'undefined' && typeof document !== 'undefined' && 'loading' === document.readyState && !window.__RAD_UNI_LOADED__){
+    window.__RAD_UNI_LOADED__ = 1;
+    var u = window.uni || {}, s = [];
+    if(!window.Rmem){ s.push('../lib/rmem.js') }
+    if(!window.RadMix){ s.push('../lib/rfsmix.js') }
+    if(!window.RS3){ s.push('../lib/rs3.js') }
+    if(!u.mock){ s.push('./rad/mock.js') }
+    if(!u.snapshots){ s.push('./rad/unified-snapshots.js') }
+    s.push('./rad/unified-migrate.js');
+    for(var i = 0; i < s.length; i++){ document.write('<script src="' + s[i] + '"><\/script>') }
+  }
 
 }(this));
 
